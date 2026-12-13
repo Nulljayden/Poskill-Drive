@@ -3,7 +3,7 @@ import { formatBytes, h, parseBytes, toast } from "../ui";
 
 export interface SsoValues {
   publicUrl: string; behindProxy: boolean; oidcIssuer: string; oidcClientId: string; oidcClientSecret: string;
-  oidcScopes: string; oidcAdminGroup: string; oidcGroupsClaim: string;
+  oidcScopes: string; oidcAdminGroup: string; oidcGroupsClaim: string; requireVerifiedEmail: boolean;
 }
 
 export function ssoFields(initial: Partial<SsoValues> & { hasClientSecret?: boolean }) {
@@ -19,6 +19,7 @@ export function ssoFields(initial: Partial<SsoValues> & { hasClientSecret?: bool
   const scopes = h("input", { type: "text", value: initial.oidcScopes || "openid email profile" });
   const adminGroup = h("input", { type: "text", value: initial.oidcAdminGroup ?? "", placeholder: "Optional, e.g. drive-admins" });
   const groupsClaim = h("input", { type: "text", value: initial.oidcGroupsClaim || "groups" });
+  const verified = h("input", { type: "checkbox", checked: initial.requireVerifiedEmail ?? true });
 
   const el = h("div", null,
     h("label", null, "Public address of this drive", publicUrl, h("span", { class: "hint" }, "The https:// address people type to reach it (through your reverse proxy).")),
@@ -27,6 +28,8 @@ export function ssoFields(initial: Partial<SsoValues> & { hasClientSecret?: bool
       h("div", { class: "row gap" }, callback, h("button", { type: "button", class: "btn", onclick: () => navigator.clipboard.writeText(callback.textContent!).then(() => toast("Copied")) }, "Copy"))),
     h("label", null, "SSO issuer URL", issuer, h("span", { class: "hint" }, "Authentik: https://auth…/application/o/<slug>/ · Keycloak: https://auth…/realms/<realm> · Google: https://accounts.google.com")),
     h("div", { class: "grid2" }, h("label", null, "Client ID", clientId), h("label", null, "Client secret", secret)),
+    h("label", { class: "check" }, verified, "Only accept email addresses your SSO provider marks as verified"),
+    h("p", { class: "hint" }, "Turn this off if sign-in says your email isn't verified and you control who has accounts in your SSO (e.g. self-hosted Authentik/Keycloak). Keep it on if users can set their own email in the provider without proving they own it."),
     h("details", null, h("summary", null, "Advanced"),
       h("label", null, "Scopes", scopes),
       h("div", { class: "grid2" },
@@ -39,6 +42,7 @@ export function ssoFields(initial: Partial<SsoValues> & { hasClientSecret?: bool
     values: (): SsoValues => ({
       publicUrl: publicUrl.value.trim(), behindProxy: behindProxy.checked, oidcIssuer: issuer.value.trim(), oidcClientId: clientId.value.trim(),
       oidcClientSecret: secret.value, oidcScopes: scopes.value.trim(), oidcAdminGroup: adminGroup.value.trim(), oidcGroupsClaim: groupsClaim.value.trim(),
+      requireVerifiedEmail: verified.checked,
     }),
   };
 }

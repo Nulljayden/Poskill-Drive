@@ -40,12 +40,14 @@ async function ssoPatch(b: any, current: Instance): Promise<Partial<Instance>> {
     oidcScopes: scopes,
     oidcAdminGroup: text(b.oidcAdminGroup, 200),
     oidcGroupsClaim: text(b.oidcGroupsClaim, 100) || "groups",
+    requireVerifiedEmail: b.requireVerifiedEmail !== false,
   };
 }
 
 const ssoView = (i: Instance) => ({
   publicUrl: i.publicUrl, behindProxy: i.behindProxy, oidcIssuer: i.oidcIssuer, oidcClientId: i.oidcClientId,
   hasClientSecret: !!i.oidcClientSecret, oidcScopes: i.oidcScopes, oidcAdminGroup: i.oidcAdminGroup, oidcGroupsClaim: i.oidcGroupsClaim,
+  requireVerifiedEmail: i.requireVerifiedEmail,
 });
 
 function hasClaim(req: FastifyRequest) {

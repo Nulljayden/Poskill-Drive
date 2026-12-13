@@ -173,7 +173,10 @@ export function authRoutes(app: FastifyInstance) {
 
     const email = String(claims.email ?? "").toLowerCase();
     if (!email) return loginError(reply, "Your identity provider did not share an email address.");
-    if (claims.email_verified === false) return loginError(reply, "Your email address is not verified with your identity provider.");
+    if (getInstance().requireVerifiedEmail && (claims.email_verified === false || claims.email_verified === "false")) {
+      audit(null, "login.denied_unverified_email", email, req.ip);
+      return loginError(reply, "Your SSO provider says your email address is not verified. Verify it in your provider, or an admin can turn off \"Only accept verified email addresses\" in the SSO settings.");
+    }
 
     const settings = getSettings();
     const inst = getInstance();

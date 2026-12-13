@@ -21,7 +21,7 @@ const oidc = new Provider(`http://localhost:${port}`, {
     return {
       accountId: id,
       async claims() {
-        return { sub: id, email: `${id}@example.com`, email_verified: true, name: id[0].toUpperCase() + id.slice(1), preferred_username: id, groups: id.startsWith("admin") ? ["drive-admins"] : [] };
+        return { sub: id, email: `${id}@example.com`, email_verified: process.env.MOCK_UNVERIFIED_EMAIL !== "true", name: id[0].toUpperCase() + id.slice(1), preferred_username: id, groups: id.startsWith("admin") ? ["drive-admins"] : [] };
       },
     };
   },

@@ -14,6 +14,7 @@ export interface Instance {
   oidcScopes: string;
   oidcAdminGroup: string;     // members of this SSO group are made admins when they sign in
   oidcGroupsClaim: string;
+  requireVerifiedEmail: boolean; // refuse sign-in when the provider says the email is unverified
   setupStage: SetupStage;
   setupCodeHash: string;      // SHA-256 of the one-time code printed in the logs
   setupClaimHash: string;     // SHA-256 of the cookie given to the browser that is doing setup
@@ -29,6 +30,7 @@ const DEFAULTS: Instance = {
   oidcScopes: "openid email profile",
   oidcAdminGroup: "",
   oidcGroupsClaim: "groups",
+  requireVerifiedEmail: true,
   setupStage: "sso",
   setupCodeHash: "",
   setupClaimHash: "",
