@@ -1,0 +1,21 @@
+# Poskill Drive — put this behind an HTTPS reverse proxy (Caddy, Traefik, Nginx Proxy Manager, ...).
+# HTTPS is required: browsers only allow the encryption APIs and app install on secure origins.
+services:
+  drive:
+    build: .
+    image: poskill-drive:latest
+    container_name: poskill-drive
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data            # on TrueNAS, point this at a dataset, e.g. /mnt/tank/apps/poskill-drive
+    ports:
+      - "127.0.0.1:8080:8080"   # only reachable through your reverse proxy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
