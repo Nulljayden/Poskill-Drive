@@ -34,68 +34,79 @@ Users can tick *"Stay unlocked on this device"* so their phone doesn't ask every
 
 ## Deploy
 
+No environment variables are needed. You start the container, open it in a browser, and a setup
+page walks you through connecting SSO, creating the admin account and choosing the default limits.
+
 ### 1. Requirements
-- Docker (TrueNAS SCALE "Custom App", Portainer, plain Docker — anything works)
+- Docker (TrueNAS SCALE, Portainer, plain Docker)
 - A domain name and an **HTTPS** reverse proxy in front (Caddy, Traefik, Nginx Proxy Manager, Cloudflare Tunnel…).
   HTTPS is mandatory: browsers only allow the encryption features and "install app" on HTTPS sites.
-- An OIDC/SSO provider
+- An OpenID Connect / SSO provider
 
-### 2. Create the SSO client in your identity provider
-Create an **OAuth2/OpenID Connect** application:
+### 2a. TrueNAS SCALE (Install via YAML)
+1. **Datasets → Add Dataset**, e.g. `tank/apps/poskill-drive`, preset **Apps** (owned by `apps`, UID 568).
+2. **Apps → Discover Apps → ⋮ → Install via YAML**, name it `poskill-drive`, paste
+   [`deploy/truenas.yaml`](deploy/truenas.yaml) (change the dataset path if yours differs), **Save**.
+3. Point your reverse proxy at `<nas-ip>:8080` with HTTPS.
+4. Turn on periodic snapshots for the dataset.
 
-| Setting | Value |
-|---|---|
-| Client type | Confidential |
-| Redirect / callback URI | `https://drive.example.com/auth/callback` |
-| Scopes | `openid email profile` (+ `groups` if you want admin-by-group) |
-| Signing | RS256 / ES256 (defaults are fine) |
+If the image pull fails with "denied" / "unauthorized", the package is still private: on GitHub open
+your profile → **Packages → poskill-drive → Package settings → Change visibility → Public**
+(the image contains only the app's code, no data or secrets). Or keep it private and add a GHCR
+credential under **Apps → Configuration**.
 
-Copy the **issuer URL**, **client ID** and **client secret**.
-- Authentik issuer looks like `https://auth.example.com/application/o/<slug>/`
-- Keycloak: `https://auth.example.com/realms/<realm>`
-- Google: `https://accounts.google.com`
-- Microsoft Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`
-
-### 3. Configure and start
+### 2b. Any other Docker host
 ```bash
 git clone https://github.com/nulljayden/poskill-drive.git
 ```
 ```bash
-cd poskill-drive && cp .env.example .env
+cd poskill-drive && mkdir -p data && sudo chown 1000:1000 data
 ```
-Edit `.env` (PUBLIC_URL, OIDC_*, ADMIN_EMAILS or OIDC_ADMIN_GROUP), then:
 ```bash
 docker compose up -d --build
 ```
-Point your reverse proxy at `127.0.0.1:8080`. Example Caddyfile:
+Then point your reverse proxy at `127.0.0.1:8080`. Example Caddyfile:
 ```
 drive.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```
-Upload size: each request carries at most ~4 MB, so no special proxy body-size settings are needed
-(Nginx's default 1 MB is too small, though — set `client_max_body_size 8m;`).
+Each upload request is at most ~4 MB; on Nginx set `client_max_body_size 8m;`.
 
-### TrueNAS SCALE (Install via YAML)
-Use [`deploy/truenas.yaml`](deploy/truenas.yaml). It pulls the ready-made image
-`ghcr.io/nulljayden/poskill-drive` (built automatically by GitHub Actions) and keeps all settings
-in the one file, so nothing needs to be cloned or built on the NAS.
+### 3. Create the SSO application
+In your identity provider, create an **OpenID Connect** application, **confidential** client:
 
-1. **Datasets → Add Dataset**, e.g. `tank/apps/poskill-drive`, preset **Apps** (owned by `apps`, UID 568).
-2. Open `deploy/truenas.yaml`, replace every value marked `CHANGE` (dataset path, `PUBLIC_URL`, SSO details, admin email).
-3. **Apps → Discover Apps → ⋮ → Install via YAML**, name it `poskill-drive`, paste the file, **Save**.
-4. Point your reverse proxy at `<nas-ip>:8080` with HTTPS.
-5. Turn on periodic snapshots for the dataset.
+| Setting | Value |
+|---|---|
+| Redirect / callback URI | `https://drive.example.com/auth/callback` (the setup page shows the exact one) |
+| Scopes | `openid email profile` (+ `groups` if you want an "admins" group) |
 
-If the image pull fails with "denied" / "unauthorized", the package is still private: on GitHub open
-your profile → **Packages → poskill-drive → Package settings → Change visibility → Public**
-(the image contains only the app's code, no data or secrets). Alternatively keep it private and add a
-GHCR credential under **Apps → Configuration → Manage Container Images / Registries**.
+Note the **issuer URL**, **client ID** and **client secret**:
+- Authentik: `https://auth.example.com/application/o/<slug>/`
+- Keycloak: `https://auth.example.com/realms/<realm>`
+- Google: `https://accounts.google.com`
+- Microsoft Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`
 
-### 4. First sign-in
-Open `https://drive.example.com`, sign in, choose a passphrase, save the recovery key.
-If `ADMIN_EMAILS` / `OIDC_ADMIN_GROUP` are not set, the first person to sign in becomes admin.
-Go to **Admin** to set storage limits.
+### 4. Run the setup page
+1. Open `https://drive.example.com`. You'll see **Poskill Drive setup**.
+2. Get the **setup code** from the container logs (TrueNAS: **Apps → poskill-drive → Workloads → View logs**;
+   Docker: `docker logs poskill-drive`). It looks like `ABCD-EFGH-JKLM-NPQR-STUV`. This stops anyone
+   else who reaches the page first from taking over the server.
+3. Enter the code, check the public address, and fill in the SSO issuer, client ID and secret.
+   The server tests the connection before saving.
+4. **Sign in with SSO.** That account becomes the administrator. While setup is unfinished, nobody
+   else can sign in, and only the browser that entered the code can claim admin.
+5. Choose the default limits (storage cap, per-user quota, max file size, sign-ups, links, session length).
+6. Choose your vault passphrase and save your recovery key. Done.
+
+Everything can be changed later in **Admin**, including the SSO settings.
+
+**Locked out after changing SSO settings?** Open a shell in the container (TrueNAS: Workloads → Shell) and run:
+```bash
+node dist/server.js reset-sso
+```
+It prints a new setup code and reopens step 1. Files, users and keys are untouched; whoever signs in
+through the reopened setup is made an admin.
 
 ---
 
@@ -110,6 +121,7 @@ It then opens full-screen with its own icon like a normal app.
 ## Admin settings
 | Setting | Meaning |
 |---|---|
+| Single sign-on | Public address, SSO issuer / client, scopes, an optional SSO group whose members become admins |
 | Total storage limit | Cap across all users together. 0 = unlimited |
 | Default per-user quota | Applies to every user without an override. 0 = unlimited |
 | Per-user quota | Set in the Users table → "Quota". `default` returns them to the default |
@@ -117,6 +129,7 @@ It then opens full-screen with its own icon like a normal app.
 | Allowed email domains | Only these domains may sign in (in addition to whatever your SSO allows) |
 | Create accounts automatically | Off = only users that already exist can sign in |
 | Allow public share links / max link lifetime | Turn links off entirely, or force them to expire |
+| Session length | Sign out after inactivity, and after a maximum time regardless |
 
 Admins can also disable users (signs them out everywhere), make/remove admins, delete a user and all
 their data, and read the audit log (sign-ins, shares, admin actions — never file names).
@@ -137,11 +150,14 @@ npm install
 ```bash
 npm run mock-idp
 ```
-In another terminal (uses the fake SSO, where any username works):
+In another terminal:
 ```bash
-PUBLIC_URL=http://localhost:8080 OIDC_ISSUER=http://localhost:9000 OIDC_CLIENT_ID=poskill-dev OIDC_CLIENT_SECRET=dev-secret-not-for-production OIDC_ALLOW_INSECURE_ISSUER=true OIDC_SCOPES="openid email profile groups" OIDC_ADMIN_GROUP=drive-admins npm run dev
+DATA_DIR=./data npm run dev
 ```
-Tests: `npm test` (crypto unit tests) and `node tests/e2e.mjs` (full browser test against the running dev setup).
+Open http://localhost:8080, take the setup code from the terminal, and use issuer
+`http://localhost:9000`, client ID `poskill-dev`, secret `dev-secret-not-for-production`
+(the fake SSO accepts any username). Tests: `npm test` (crypto unit tests), and with both running,
+`SERVER_LOG=<server log file> node tests/e2e.mjs` on a fresh data folder (full browser test including setup).
 
 ## Project layout
 ```

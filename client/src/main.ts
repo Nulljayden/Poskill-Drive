@@ -7,6 +7,7 @@ import { filesView } from "./views/files";
 import { settingsView } from "./views/settings";
 import { adminView } from "./views/admin";
 import { publicView } from "./views/public";
+import { setupAdminView, setupDefaultsView, setupSsoView, type SetupStatus } from "./views/setup";
 
 const root = document.getElementById("app")!;
 let me: Me;
@@ -19,7 +20,11 @@ window.addEventListener("poskill:signed-out", () => { if (drive) location.reload
 
 async function boot() {
   if (location.pathname.startsWith("/s/")) return publicView(root);
+  let setup: SetupStatus;
   try {
+    setup = await api.get<SetupStatus>("/api/setup/status");
+    if (setup.stage === "sso") return setupSsoView(root, setup);
+    if (setup.stage === "admin") return setupAdminView(root, setup);
     me = await api.get<Me>("/api/me");
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return loginView(root);
@@ -27,6 +32,7 @@ async function boot() {
     root.appendChild(h("div", { class: "auth-wrap" }, h("div", { class: "auth-card" }, h("div", { class: "alert error" }, "Can't reach the server. Check your connection and try again."), h("button", { class: "btn block", onclick: () => location.reload() }, "Retry"))));
     return;
   }
+  if (setup.stage === "defaults" && me.isAdmin) return setupDefaultsView(root, me, () => boot());
   if (!me.hasKeys) return setupView(root, me, (v) => start(v));
   const keys = await api.get<c.StoredKeys>("/api/keys");
   if (localStorage.getItem("poskill:remember")) {

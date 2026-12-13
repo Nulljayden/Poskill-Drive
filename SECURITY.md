@@ -43,6 +43,11 @@ file key   ─► file metadata + every content chunk
   WebCrypto key in IndexedDB. Scripts can use it but never read its bytes. Signing out deletes it.
 
 ## Server-side hardening
+- First-run setup is protected by a one-time 100-bit setup code that is only printed in the server
+  logs. Until setup finishes, no one can sign in except the browser that entered the code, which
+  claims the admin account. Setup endpoints are rate-limited.
+- The SSO client secret is stored in the server database (as it would be in any config file); it is
+  never sent back to browsers.
 - SSO via OpenID Connect Authorization Code + PKCE, with state, nonce and a browser-bound state cookie
   (prevents login CSRF). Verified email required by default.
 - Sessions: 256-bit random token in an `HttpOnly`, `Secure`, `SameSite`, `__Host-` cookie; only its

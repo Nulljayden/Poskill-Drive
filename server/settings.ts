@@ -1,4 +1,3 @@
-import { config } from "./config.ts";
 import { db } from "./db.ts";
 
 export interface Settings {
@@ -9,16 +8,20 @@ export interface Settings {
   allowedEmailDomains: string[]; // empty = any domain the identity provider allows
   allowLinks: boolean;           // users may create public share links
   maxLinkDays: number;           // 0 = links may never expire
+  sessionIdleMinutes: number;    // sign out after this long without activity
+  sessionMaxHours: number;       // sign out after this long regardless
 }
 
 const DEFAULTS: Settings = {
-  globalStorageBytes: config.defaults.globalStorageBytes,
-  defaultUserQuotaBytes: config.defaults.userQuotaBytes,
-  maxFileBytes: config.defaults.maxFileBytes,
+  globalStorageBytes: 0,
+  defaultUserQuotaBytes: 10 * 1024 ** 3,
+  maxFileBytes: 5 * 1024 ** 3,
   autoProvision: true,
   allowedEmailDomains: [],
   allowLinks: true,
   maxLinkDays: 30,
+  sessionIdleMinutes: 120,
+  sessionMaxHours: 168,
 };
 
 export function getSettings(): Settings {

@@ -2,11 +2,14 @@
 # Apps -> Discover Apps -> ⋮ (three dots) -> Install via YAML -> paste this whole file.
 #
 # Before installing:
-#   1. Create a dataset for the drive's data, e.g.  tank/apps/poskill-drive
-#      (Datasets -> Add Dataset, preset "Apps"). It must be owned by the "apps" user (568).
-#   2. Replace every value marked CHANGE below.
-#   3. Put an HTTPS reverse proxy (Nginx Proxy Manager, Caddy, Traefik, Cloudflare Tunnel)
-#      in front of port 8080. HTTPS is required.
+#   1. Create a dataset for the drive's data, e.g. tank/apps/poskill-drive
+#      (Datasets -> Add Dataset, preset "Apps", so it is owned by the "apps" user, 568).
+#   2. Change the dataset path below if yours is different.
+#
+# After installing:
+#   3. Point your HTTPS reverse proxy at port 8080 and open the drive in a browser.
+#   4. Copy the setup code from the app's logs (Apps -> poskill-drive -> Workloads -> View logs)
+#      and follow the setup page. Everything else (SSO, limits, admin) is configured there.
 
 services:
   poskill-drive:
@@ -14,32 +17,11 @@ services:
     image: ghcr.io/nulljayden/poskill-drive:claude-gifted-euler-8aw9f5
     container_name: poskill-drive
     restart: unless-stopped
-    user: "568:568"                      # TrueNAS "apps" user, owns the dataset
+    user: "568:568"
     ports:
-      - "8080:8080"                      # point your reverse proxy here
+      - "8080:8080"
     volumes:
-      - /mnt/tank/apps/poskill-drive:/data   # CHANGE: path to your dataset
-    environment:
-      DATA_DIR: /data
-      PUBLIC_URL: https://drive.example.com          # CHANGE: the HTTPS address users open
-      TRUST_PROXY: "true"
-
-      # Single sign-on. Register this callback URL in your SSO provider:
-      #   https://drive.example.com/auth/callback
-      OIDC_ISSUER: https://auth.example.com/application/o/poskill-drive/   # CHANGE
-      OIDC_CLIENT_ID: CHANGE_ME                                            # CHANGE
-      OIDC_CLIENT_SECRET: CHANGE_ME                                        # CHANGE
-      OIDC_SCOPES: openid email profile
-
-      # Admins: list emails and/or an SSO group. If both are empty, the first person to sign in is admin.
-      ADMIN_EMAILS: you@example.com                  # CHANGE
-      OIDC_ADMIN_GROUP: ""
-      OIDC_GROUPS_CLAIM: groups
-
-      # Starting limits (change later in the Admin page). Sizes like 500MB, 10GB, 2TB. 0 = unlimited.
-      DEFAULT_GLOBAL_STORAGE: "0"
-      DEFAULT_USER_QUOTA: 10GB
-      DEFAULT_MAX_FILE_SIZE: 5GB
+      - /mnt/tank/apps/poskill-drive:/data   # CHANGE if your dataset is elsewhere
     read_only: true
     tmpfs:
       - /tmp

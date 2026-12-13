@@ -6,7 +6,9 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.ts";
-import "./db.ts";
+import { audit } from "./db.ts";
+import { getInstance, newSetupCode, printSetupCode, updateInstance } from "./instance.ts";
+import { setupRoutes } from "./routes-setup.ts";
 import { authRoutes, cleanupSessions, loadSession } from "./auth.ts";
 import { cleanupStaleUploads, driveRoutes } from "./routes-drive.ts";
 import { shareRoutes } from "./routes-share.ts";
@@ -18,7 +20,8 @@ const publicDir = join(here, "public");
 export async function buildApp() {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? "info", redact: ["req.headers.cookie", "req.headers['x-link-auth']"] },
-    trustProxy: config.trustProxy,
+    // Trust X-Forwarded-For only from the directly connected reverse proxy, and only if one is configured.
+    trustProxy: (_addr: string, hop: number) => hop === 0 && getInstance().behindProxy,
     bodyLimit: 256 * 1024,
   });
 
@@ -50,7 +53,7 @@ export async function buildApp() {
     reply.header("Cross-Origin-Opener-Policy", "same-origin");
     reply.header("Cross-Origin-Resource-Policy", "same-origin");
     reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-    if (config.secureCookies) reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+    if (getInstance().publicUrl.startsWith("https://")) reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
     if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
     return payload;
   });
@@ -63,7 +66,10 @@ export async function buildApp() {
       // A custom header can't be sent cross-site without a CORS preflight, which this server never allows.
       if (req.headers["x-requested-with"] !== "poskill") return reply.code(403).send({ error: "Missing CSRF header" });
       const origin = req.headers.origin;
-      if (origin && origin !== config.publicUrl) return reply.code(403).send({ error: "Bad origin" });
+      const { publicUrl, setupStage } = getInstance();
+      // The SSO setup step is exempt while setting up, so a mistyped public address can be corrected.
+      const fixingSetup = req.url.startsWith("/api/setup/sso") && setupStage !== "done";
+      if (origin && publicUrl && origin !== publicUrl && !fixingSetup) return reply.code(403).send({ error: "Bad origin" });
     }
   });
 
@@ -75,6 +81,7 @@ export async function buildApp() {
 
   app.get("/healthz", async () => ({ ok: true }));
   authRoutes(app);
+  setupRoutes(app);
   driveRoutes(app);
   shareRoutes(app);
   adminRoutes(app);
@@ -97,9 +104,21 @@ export async function buildApp() {
   return app;
 }
 
-if (process.env.NODE_ENV !== "test-import") {
+const command = process.argv[2];
+if (command === "reset-sso") {
+  // Emergency: if SSO settings stop working, run inside the container:
+  //   node dist/server.js reset-sso
+  // then reopen the drive in a browser. Files, users and keys are untouched.
+  updateInstance({ setupStage: "sso" });
+  audit(null, "setup.reset_sso", "via command line");
+  printSetupCode(newSetupCode());
+  console.log("SSO setup has been reopened. Open the drive in your browser and enter the code above.\nThe person who signs in will be made an admin.");
+  process.exit(0);
+} else if (process.env.NODE_ENV !== "test-import") {
   const app = await buildApp();
   await app.listen({ port: config.port, host: config.host });
+  if (getInstance().setupStage === "sso" || getInstance().setupStage === "admin") printSetupCode(newSetupCode());
+  else if (getInstance().setupStage === "defaults") console.log("Setup almost done: sign in as the admin to choose the default settings.");
   const tick = async () => {
     try {
       cleanupSessions();

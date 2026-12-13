@@ -48,7 +48,7 @@ label.check { flex-direction: row; align-items: center; gap: .5rem; font-weight:
 input[type=text], input[type=password], input[type=email], input[type=number], select {
   font: inherit; padding: .6rem .75rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-height: 42px; }
 input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 .hint { font-size: .8rem; color: var(--muted); font-weight: 400; }
 .hint.good { color: var(--ok); }
 .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; flex-wrap: wrap; }
@@ -199,3 +199,18 @@ td.detail { max-width: 320px; word-break: break-word; color: var(--muted); }
   .dialog, .dialog.wide { max-width: none; border-radius: 18px 18px 0 0; padding-bottom: var(--safe-b); max-height: 92vh; }
 }
 
+
+/* setup */
+.grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 1rem; }
+.steps { display: flex; gap: .5rem; list-style: none; padding: 0; margin: 0 0 1.25rem; counter-reset: step; flex-wrap: wrap; }
+.steps li { counter-increment: step; font-size: .85rem; color: var(--muted); display: flex; align-items: center; gap: .4rem; }
+.steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); font-weight: 600; font-size: .75rem; }
+.steps li + li::after { order: -1; content: ""; width: 18px; height: 1px; background: var(--line); }
+.steps li.current { color: var(--text); font-weight: 600; }
+.steps li.current::before { background: var(--accent); border-color: var(--accent); color: #fff; }
+.steps li.done::before { content: "✓"; background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+details { margin: .75rem 0; }
+summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+input[type=url] { font: inherit; padding: .6rem .75rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-height: 42px; }
+.verify code.fp { flex: 1; word-break: break-all; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }

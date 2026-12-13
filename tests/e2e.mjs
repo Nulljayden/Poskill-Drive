@@ -26,6 +26,13 @@ async function newUser(name, opts = {}) {
 }
 const shot = async (page, file) => SHOTS && page.screenshot({ path: join(SHOTS, file) });
 
+async function idpLogin(page, user) {
+  await page.fill("input[name=login]", user);
+  await page.fill("input[name=password]", "x");
+  await page.click("button[type=submit]");
+  await page.waitForURL(`${BASE}/**`);
+}
+
 async function signIn(page, user) {
   await page.goto(BASE);
   await page.click("text=Sign in with SSO");
@@ -64,11 +71,45 @@ async function downloadVia(page, trigger) {
   return readFileSync(await dl.path());
 }
 
-// ---------- Alice (admin) ----------
+// ---------- First-run setup (no configuration given to the server at all) ----------
+const LOG = process.env.SERVER_LOG;
+const setupCode = () => [...readFileSync(LOG, "utf8").matchAll(/\b([A-Z2-9]{4}(?:-[A-Z2-9]{4}){4})\b/g)].pop()[1];
 const alice = await newUser("alice");
-await signIn(alice.page, "adminalice");
+await alice.page.goto(BASE);
+await alice.page.waitForSelector("text=Welcome");
+await shot(alice.page, "00-setup-sso.png");
+const fillSso = async (page, code) => {
+  await page.fill('input[placeholder^="XXXX"]', code);
+  await page.fill('input[placeholder^="https://auth"]', process.env.OIDC_ISSUER ?? "http://localhost:9000");
+  await page.locator("label:has-text('Client ID') input").fill("poskill-dev");
+  await page.locator("label:has-text('Client secret') input").fill("dev-secret-not-for-production");
+  await page.click("text=Test connection & continue");
+};
+await fillSso(alice.page, "AAAA-BBBB-CCCC-DDDD-EEEE");
+await alice.page.waitForSelector("text=That setup code is not right");
+console.log("✓ setup refuses a wrong setup code");
+await fillSso(alice.page, setupCode());
+await alice.page.waitForSelector("text=Create the admin account");
+console.log("✓ setup code accepted, SSO connection tested and saved");
+
+// Someone else who can sign in to the SSO provider must not be able to grab admin now.
+const intruder = await newUser("intruder");
+await intruder.page.goto(BASE);
+await intruder.page.waitForSelector("text=Setup in progress");
+await intruder.page.goto(BASE + "/auth/login");
+await idpLogin(intruder.page, "mallory");
+await intruder.page.waitForSelector("text=Only the person running the setup can sign in");
+console.log("✓ another person signing in during setup is refused");
+
+await alice.page.click("text=Sign in with SSO");
+await idpLogin(alice.page, "adminalice");
+await alice.page.waitForSelector("text=choose the defaults");
+await alice.page.locator("label:has-text('Default per-user quota') input").fill("50 MB");
+await shot(alice.page, "00-setup-defaults.png");
+await alice.page.click("text=Finish setup");
 await shot(alice.page, "01-setup.png");
 const aliceRecovery = await setup(alice.page);
+console.log("✓ admin account created, defaults chosen");
 assert.match(aliceRecovery, /^[A-Z2-9]{4}(-[A-Z2-9]{1,4})+$/);
 console.log("✓ alice created vault");
 

@@ -15,22 +15,7 @@ export function adminRoutes(app: FastifyInstance) {
   });
 
   app.put("/api/admin/settings", { preHandler: requireAdmin }, async (req) => {
-    const b = req.body as Partial<Settings>;
-    const patch: Partial<Settings> = {};
-    const nonNeg = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
-    for (const k of ["globalStorageBytes", "defaultUserQuotaBytes", "maxFileBytes", "maxLinkDays"] as const) {
-      if (b[k] !== undefined) {
-        if (!nonNeg(b[k])) throw httpError(400, `Invalid ${k}`);
-        patch[k] = b[k] as number;
-      }
-    }
-    for (const k of ["autoProvision", "allowLinks"] as const) if (b[k] !== undefined) patch[k] = !!b[k];
-    if (b.allowedEmailDomains !== undefined) {
-      if (!Array.isArray(b.allowedEmailDomains)) throw httpError(400, "Invalid domains");
-      patch.allowedEmailDomains = b.allowedEmailDomains.map((d) => String(d).trim().toLowerCase()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d));
-    }
-    updateSettings(patch);
-    audit(req.user!.id, "admin.settings_changed", JSON.stringify(patch), req.ip);
+    applySettings(req.body as Partial<Settings>, req.user!.id, req.ip);
     return getSettings();
   });
 
@@ -84,4 +69,29 @@ export function adminRoutes(app: FastifyInstance) {
   app.get("/api/admin/audit", { preHandler: requireAdmin }, async () => {
     return db.prepare(`SELECT a.at, a.action, a.detail, a.ip, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 300`).all();
   });
+}
+
+/** Validates and saves limit/access settings (used by the Admin page and by first-run setup). */
+export function applySettings(b: Partial<Settings>, userId: string, ip: string) {
+  const patch: Partial<Settings> = {};
+  const nonNeg = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+  for (const k of ["globalStorageBytes", "defaultUserQuotaBytes", "maxFileBytes", "maxLinkDays"] as const) {
+    if (b[k] !== undefined) {
+      if (!nonNeg(b[k])) throw httpError(400, `Invalid ${k}`);
+      patch[k] = b[k] as number;
+    }
+  }
+  for (const k of ["sessionIdleMinutes", "sessionMaxHours"] as const) {
+    if (b[k] !== undefined) {
+      if (!Number.isSafeInteger(b[k]) || (b[k] as number) < 5 || (b[k] as number) > 100000) throw httpError(400, `Invalid ${k}`);
+      patch[k] = b[k] as number;
+    }
+  }
+  for (const k of ["autoProvision", "allowLinks"] as const) if (b[k] !== undefined) patch[k] = !!b[k];
+  if (b.allowedEmailDomains !== undefined) {
+    if (!Array.isArray(b.allowedEmailDomains)) throw httpError(400, "Invalid domains");
+    patch.allowedEmailDomains = b.allowedEmailDomains.map((d) => String(d).trim().toLowerCase()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d));
+  }
+  updateSettings(patch);
+  audit(userId, "admin.settings_changed", JSON.stringify(patch), ip);
 }

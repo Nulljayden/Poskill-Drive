@@ -1,5 +1,6 @@
 import { api, type Me } from "../api";
 import { clear, confirmDialog, formatBytes, formatDate, h, parseBytes, promptDialog, toast } from "../ui";
+import { limitFields, ssoFields } from "./forms";
 
 export async function adminView(main: HTMLElement, me: Me) {
   clear(main);
@@ -7,41 +8,27 @@ export async function adminView(main: HTMLElement, me: Me) {
   const s = ov.settings;
   const reload = () => adminView(main, me);
 
-  const sizeInput = (v: number) => h("input", { type: "text", value: v ? formatBytes(v).replace(".0 ", " ") : "0", inputmode: "text" });
-  const global = sizeInput(s.globalStorageBytes);
-  const quota = sizeInput(s.defaultUserQuotaBytes);
-  const maxFile = sizeInput(s.maxFileBytes);
-  const auto = h("input", { type: "checkbox", checked: s.autoProvision });
-  const links = h("input", { type: "checkbox", checked: s.allowLinks });
-  const linkDays = h("input", { type: "number", min: "0", value: String(s.maxLinkDays) });
-  const domains = h("input", { type: "text", value: s.allowedEmailDomains.join(", "), placeholder: "Any domain" });
-
+  const limits = limitFields(s);
   const settingsForm = h("form", {
     onsubmit: async (e: Event) => {
       e.preventDefault();
-      const g = parseBytes(global.value), q = parseBytes(quota.value), m = parseBytes(maxFile.value);
-      if (g === null || q === null || m === null) return toast("Sizes look like: 500 GB, 2 TB, 0 = unlimited", "error");
-      try {
-        await api.put("/api/admin/settings", {
-          globalStorageBytes: g, defaultUserQuotaBytes: q, maxFileBytes: m, autoProvision: auto.checked, allowLinks: links.checked,
-          maxLinkDays: Number(linkDays.value) || 0, allowedEmailDomains: domains.value.split(/[\s,]+/).filter(Boolean),
-        });
-        toast("Settings saved"); reload();
-      } catch (err: any) { toast(err.message, "error"); }
+      const v = limits.values();
+      if (!v) return;
+      try { await api.put("/api/admin/settings", v); toast("Settings saved"); reload(); } catch (err: any) { toast(err.message, "error"); }
     },
-  },
-    h("div", { class: "grid3" },
-      h("label", null, "Total storage limit (all users)", global, h("span", { class: "hint" }, "0 = unlimited")),
-      h("label", null, "Default per-user quota", quota, h("span", { class: "hint" }, "0 = unlimited")),
-      h("label", null, "Max file size", maxFile, h("span", { class: "hint" }, "0 = unlimited"))),
-    h("div", { class: "grid3" },
-      h("label", null, "Allowed email domains", domains, h("span", { class: "hint" }, "Comma separated. Empty = anyone your SSO lets in")),
-      h("label", null, "Max share link lifetime (days)", linkDays, h("span", { class: "hint" }, "0 = links may never expire")),
-      h("div", null,
-        h("label", { class: "check" }, auto, "Create accounts automatically on first SSO sign-in"),
-        h("label", { class: "check" }, links, "Allow public share links"))),
-    h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit" }, "Save settings")),
-  );
+  }, limits.el, h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit" }, "Save settings")));
+
+  const sso = ssoFields(await api.get("/api/admin/sso"));
+  const ssoBtn = h("button", { class: "btn primary", type: "submit" }, "Test & save SSO settings");
+  const ssoForm = h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      ssoBtn.disabled = true;
+      try { await api.put("/api/admin/sso", sso.values()); toast("SSO settings saved"); } catch (err: any) { toast(err.message, "error"); }
+      ssoBtn.disabled = false;
+    },
+  }, h("div", { class: "alert subtle" }, "Changing these affects everyone's sign-in. If you lock yourself out, run ", h("code", null, "node dist/server.js reset-sso"), " in the container's shell to reopen setup."),
+    sso.el, h("div", { class: "actions" }, ssoBtn));
 
   const table = h("table", { class: "users" },
     h("thead", null, h("tr", null, ["User", "Used", "Quota", "Files", "Last sign-in", ""].map((t) => h("th", null, t)))),
@@ -78,6 +65,7 @@ export async function adminView(main: HTMLElement, me: Me) {
       stat("Users", String(ov.userCount)), stat("Files", String(ov.fileCount)),
       stat("Storage used", `${formatBytes(ov.totalUsedBytes)}${s.globalStorageBytes ? " of " + formatBytes(s.globalStorageBytes) : ""}`)),
     h("section", { class: "card" }, h("h2", null, "Limits & access"), settingsForm),
+    h("section", { class: "card" }, h("h2", null, "Single sign-on"), ssoForm),
     h("section", { class: "card" }, h("h2", null, "Users"), h("div", { class: "table-wrap" }, table)),
     h("section", { class: "card" }, h("h2", null, "Audit log"), h("div", { class: "table-wrap" }, h("table", { class: "users" },
       h("thead", null, h("tr", null, ["When", "Who", "Action", "Detail", "IP"].map((t) => h("th", null, t)))),
