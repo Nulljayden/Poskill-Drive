@@ -10,7 +10,8 @@
 
 services:
   poskill-drive:
-    image: ghcr.io/nulljayden/poskill-drive:latest
+    # Once this code is merged into the main branch you can switch the tag to :latest
+    image: ghcr.io/nulljayden/poskill-drive:claude-gifted-euler-8aw9f5
     container_name: poskill-drive
     restart: unless-stopped
     user: "568:568"                      # TrueNAS "apps" user, owns the dataset
