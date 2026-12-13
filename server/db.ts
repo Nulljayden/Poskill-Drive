@@ -1,10 +1,41 @@
 import Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
 
-mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+checkDataDir(config.dataDir);
 export const db = new Database(join(config.dataDir, "drive.db"));
+
+/** Fails with a plain-English explanation if the data folder can't be written (the usual install problem). */
+function checkDataDir(dir: string) {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    accessSync(dir, constants.W_OK | constants.R_OK);
+    return;
+  } catch (e: any) {
+    let owner = "unknown";
+    try { const st = statSync(dir); owner = `${st.uid}:${st.gid}`; } catch { /* missing */ }
+    const uid = process.getuid?.() ?? "?", gid = process.getgid?.() ?? "?";
+    console.error(`
+================================================================
+  POSKILL DRIVE CAN'T WRITE TO ITS DATA FOLDER
+
+  Folder inside the container: ${dir}
+  The app runs as user:group   ${uid}:${gid}
+  The folder is owned by       ${owner}
+  Error: ${e.code ?? e.message}
+
+  Fix: make the folder you mounted at ${dir} owned by ${uid}:${gid}.
+  TrueNAS: Datasets -> select the dataset -> Permissions -> Edit ->
+           User "apps", Group "apps", tick "Apply User"/"Apply Group" -> Save.
+           Also check the path in the YAML matches the dataset exactly
+           (e.g. /mnt/<your-pool>/...); a wrong path creates an empty
+           folder owned by root.
+================================================================
+`);
+    process.exit(1);
+  }
+}
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 db.pragma("secure_delete = ON");
