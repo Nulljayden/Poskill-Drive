@@ -18,6 +18,7 @@ export interface NodeRow {
   status: "uploading" | "ready";
   created_at: number;
   updated_at: number;
+  created_by: string | null;
 }
 
 const ANCESTORS = `
@@ -37,22 +38,32 @@ export function ancestors(id: string): { id: string; parent_id: string | null; d
   return db.prepare(`${ANCESTORS} SELECT id, parent_id, depth FROM anc ORDER BY depth`).all(id) as any[];
 }
 
+// Permissions on a share. Read is always included.
+export const P_READ = 1, P_WRITE = 2, P_DELETE = 4, P_ADMIN = 8, P_ALL = 15;
+export const cleanPerms = (p: unknown) => ((Number(p) | P_READ) & P_ALL);
+
 export interface Access {
   node: NodeRow;
   owner: boolean;
+  perms: number;        // what this user may do with this node (all of P_ALL for the owner)
+  parentPerms: number;  // permissions coming only from folders ABOVE it (needed to delete/move the item itself)
   shareId?: string;
-  shareNodeId?: string; // the node that was actually shared (this node or a folder above it)
+  shareNodeId?: string; // nearest shared item above (or equal to) this node: where the browser's key chain starts
 }
 
 export function userAccess(userId: string, nodeId: string): Access | null {
   const node = getNode(nodeId);
   if (!node || node.status !== "ready") return null;
-  if (node.owner_id === userId) return { node, owner: true };
-  const share = db.prepare(`${ANCESTORS} SELECT s.id, s.node_id FROM shares s JOIN anc ON s.node_id = anc.id WHERE s.recipient_id = ? ORDER BY anc.depth LIMIT 1`).get(nodeId, userId) as
-    | { id: string; node_id: string }
-    | undefined;
-  if (!share) return null;
-  return { node, owner: false, shareId: share.id, shareNodeId: share.node_id };
+  if (node.owner_id === userId) return { node, owner: true, perms: P_ALL, parentPerms: P_ALL };
+  // A user's permissions are the union of every share on this node or any folder above it.
+  const rows = db.prepare(`${ANCESTORS}
+    SELECT s.id, s.node_id, s.perms, anc.depth FROM shares s JOIN anc ON s.node_id = anc.id
+    WHERE s.recipient_id = ? AND s.wrapped_key IS NOT NULL AND s.dismissed = 0 ORDER BY anc.depth`).all(nodeId, userId) as
+    { id: string; node_id: string; perms: number; depth: number }[];
+  if (!rows.length) return null;
+  let perms = 0, parentPerms = 0;
+  for (const r of rows) { perms |= r.perms; if (r.depth > 0) parentPerms |= r.perms; }
+  return { node, owner: false, perms, parentPerms, shareId: rows[0].id, shareNodeId: rows[0].node_id };
 }
 
 /** True if `nodeId` is `rootId` or somewhere inside it. */
@@ -91,4 +102,9 @@ export function str(v: unknown, max: number, re: RegExp = B64_RE): string {
 
 export function httpError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
+}
+
+/** Connects shares that were made before someone's first sign-in to their account. */
+export function linkSharesToUser(userId: string, email: string) {
+  db.prepare("UPDATE shares SET recipient_id = ? WHERE recipient_email = ? AND recipient_id IS NULL").run(userId, email.toLowerCase());
 }

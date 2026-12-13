@@ -163,13 +163,22 @@ console.log("✓ CSRF protection rejects requests without the app header");
 // ---------- Alice shares the folder with Bob ----------
 await alice.page.click('.crumb:text-is("My Drive")');
 await action(alice.page, "Secret Plans", "Share");
-await alice.page.fill(".dialog input[type=email]", "bob@example.com");
-await alice.page.click('.dialog button:text-is("Find")');
+// Find Bob by typing part of his name.
+await alice.page.fill('.dialog input[type=search]', "Bo");
+await alice.page.click('.dialog .results button[data-email="bob@example.com"]');
 await alice.page.waitForSelector(".dialog .fp");
 const fpSeen = (await alice.page.textContent(".dialog .fp")).trim();
 await shot(alice.page, "04-share.png");
 await alice.page.click('.dialog button:has-text("Share with")');
 await alice.page.waitForSelector('.dialog .people :text("bob@example.com")');
+// Carol has never signed in: the share waits for her, with Write + Delete.
+await alice.page.fill('.dialog input[type=search]', "carol@example.com");
+await alice.page.click('.dialog .results button:has-text("Invite carol@example.com")');
+await alice.page.check('.dialog .verify input[data-perm=write]');
+await alice.page.check('.dialog .verify input[data-perm=delete]');
+await alice.page.click('.dialog button:has-text("Share with")');
+await alice.page.waitForSelector('.dialog .people li:has-text("carol@example.com") :text("Waiting for them to sign in")');
+console.log("✓ found bob by name; invited carol before she ever signed in");
 
 // Bob's own security code must match what alice saw.
 await bob.page.click("text=Settings");
@@ -193,8 +202,90 @@ await bob.page.waitForSelector('.file-name:text-is("blueprint-confidential.bin")
 await shot(bob.page, "05-bob-shared.png");
 const bobGot = await downloadVia(bob.page, () => action(bob.page, "blueprint-confidential.bin", "Download"));
 assert.equal(sha(bobGot), sha(big));
-assert.equal(await bob.page.locator("text=Upload").count(), 0, "recipient must not be able to upload into a shared folder");
-console.log("✓ bob opened the shared folder and downloaded the file");
+assert.equal(await bob.page.locator("text=Upload").count(), 0, "read-only recipient must not be able to upload into a shared folder");
+const bobWrite = await bob.page.evaluate(async (fid) => (await fetch("/api/folders", { method: "POST", headers: { "X-Requested-With": "poskill", "Content-Type": "application/json" },
+  body: JSON.stringify({ id: crypto.randomUUID(), parentId: fid, encMeta: "AAAA", wrappedKey: "AAAA" }) })).status, folderId);
+assert.equal(bobWrite, 403, "read-only recipient must be refused by the server too");
+console.log("✓ bob opened the shared folder and downloaded the file; read-only is enforced");
+
+// ---------- Carol signs in later; her waiting share completes ----------
+const carol = await newUser("carol");
+await signIn(carol.page, "carol");
+await setup(carol.page);
+await alice.page.click('.crumb:text-is("My Drive")');
+await action(alice.page, "Secret Plans", "Share"); // opening this finishes waiting shares
+await alice.page.waitForFunction(() => {
+  const li = [...document.querySelectorAll(".dialog .people li")].find((l) => l.textContent.includes("carol@example.com"));
+  return li && !li.textContent.includes("Waiting");
+});
+await alice.page.keyboard.press("Escape");
+await carol.page.click(".nav-item:has-text(\"Shared\")");
+await carol.page.waitForSelector('.file-name:text-is("Secret Plans")');
+await carol.page.click('.file-name:text-is("Secret Plans")');
+await carol.page.waitForSelector("text=You can: Read, Write, Delete.");
+await upload(carol.page, "from-carol.txt", Buffer.from("hello from carol"), "text/plain");
+await carol.page.click('[aria-label="Actions for from-carol.txt"]');
+assert.equal(await carol.page.locator('.sheet-btn:has-text("Share")').count(), 0, "no admin permission → no Share button");
+await carol.page.keyboard.press("Escape");
+await alice.page.click('.file-name:text-is("Secret Plans")');
+await alice.page.waitForSelector('.file-name:text-is("from-carol.txt")');
+const fromCarol = await downloadVia(alice.page, () => action(alice.page, "from-carol.txt", "Download"));
+assert.equal(fromCarol.toString(), "hello from carol");
+const aliceUsed = await alice.page.evaluate(async () => (await (await fetch("/api/me")).json()).usedBytes);
+assert.ok(aliceUsed > big.length, "files added to a shared folder count against the folder owner's storage");
+await action(carol.page, "from-carol.txt", "Delete");
+await carol.page.click('.dialog button:has-text("Delete")');
+await carol.page.waitForSelector('.files .file-name:text-is("from-carol.txt")', { state: "detached" });
+console.log("✓ carol's waiting share completed after she signed in; she can upload and delete, not share");
+
+// Alice upgrades Bob to Write.
+await alice.page.click('.crumb:text-is("My Drive")');
+await action(alice.page, "Secret Plans", "Share");
+await alice.page.check('.dialog .people li:has-text("bob@example.com") input[data-perm=write]');
+await alice.page.waitForSelector("text=Updated Bob");
+await alice.page.keyboard.press("Escape");
+await bob.page.click(".nav-item:has-text(\"Shared\")");
+await bob.page.click('.file-name:text-is("Secret Plans")');
+await bob.page.waitForSelector('button:has-text("Upload")');
+console.log("✓ changing bob's permission to Write lets him upload");
+
+// ---------- Group share through the SSO directory (mock Authentik) ----------
+const http = await import("node:http");
+const dirUsers = [{ pk: 1, name: "Bob", email: "bob@example.com" }, { pk: 2, name: "Carol", email: "carol@example.com" }, { pk: 3, name: "Dana Never", email: "dana@example.com" }];
+const mockDir = http.createServer((req, res) => {
+  const u = new URL(req.url, "http://x");
+  if (req.headers.authorization !== "Bearer test-token") return res.writeHead(403).end();
+  const q = (u.searchParams.get("search") ?? "").toLowerCase();
+  let body;
+  if (u.pathname === "/api/v3/core/users/") body = { pagination: { next: 0 }, results: u.searchParams.get("groups_by_pk") === "eng" ? dirUsers.slice(0, 2) : dirUsers.filter((x) => x.name.toLowerCase().includes(q)) };
+  else if (u.pathname === "/api/v3/core/groups/") body = { results: "engineering".includes(q) ? [{ pk: "eng", name: "Engineering", users: [1, 2] }] : [] };
+  else return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+}).listen(9101);
+await alice.page.click("text=Admin");
+await alice.page.selectOption('section:has(h2:text-is("SSO directory")) select', "authentik");
+await alice.page.fill('section:has(h2:text-is("SSO directory")) input[type=url]', "http://localhost:9101");
+await alice.page.fill('section:has(h2:text-is("SSO directory")) input[type=password]', "test-token");
+await alice.page.click('section:has(h2:text-is("SSO directory")) button:has-text("Test & save")');
+await alice.page.waitForSelector("text=Connected. A test search found");
+if (SHOTS) await alice.page.screenshot({ path: join(SHOTS, "07b-admin-full.png"), fullPage: true });
+await alice.page.click("text=My Drive");
+await alice.page.click("text=New folder");
+await alice.page.fill(".dialog input", "Team");
+await alice.page.click(".dialog button[type=submit]");
+await action(alice.page, "Team", "Share");
+await alice.page.fill('.dialog input[type=search]', "dana");
+await alice.page.waitForSelector('.dialog .results :text("hasn\'t set up Poskill Drive yet")'); // found in SSO though never signed in
+await alice.page.fill('.dialog input[type=search]', "engin");
+await alice.page.click('.dialog .results button:has-text("Engineering")');
+await alice.page.click('.dialog button:has-text("Share with Engineering")');
+await alice.page.waitForSelector('.dialog :text("2 members · 2 with access so far")');
+await shot(alice.page, "04b-share-lists.png");
+await alice.page.keyboard.press("Escape");
+await bob.page.click(".nav-item:has-text(\"Shared\")");
+await bob.page.waitForSelector('.file-name:text-is("Team")');
+mockDir.close();
+console.log("✓ SSO directory: found someone who never signed in; shared with a group, members got access");
 
 // ---------- Anonymous visitor uses the link ----------
 const anon = await newUser("anon");
@@ -240,8 +331,8 @@ console.log("✓ per-user quota enforced");
 // ---------- Revoke share ----------
 await alice.page.click("text=My Drive");
 await action(alice.page, "Secret Plans", "Share");
-await alice.page.click('.dialog .people li:has-text("bob@example.com") button');
-await alice.page.waitForSelector('.dialog .people :text("Not shared with anyone.")');
+await alice.page.click('.dialog .people li:has-text("bob@example.com") button:has-text("Remove")');
+await alice.page.waitForSelector('.dialog .people li:has-text("bob@example.com")', { state: "detached" });
 await alice.page.keyboard.press("Escape");
 const afterRevoke = await bob.page.evaluate(async (fid) => (await fetch(`/api/nodes?parent=${fid}`)).status, folderId);
 assert.equal(afterRevoke, 404);

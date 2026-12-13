@@ -46,7 +46,7 @@ p { margin: .5rem 0; }
 .link-btn.danger { color: var(--danger); }
 label { display: flex; flex-direction: column; gap: .3rem; font-weight: 500; font-size: .9rem; margin: .75rem 0; }
 label.check { flex-direction: row; align-items: center; gap: .5rem; font-weight: 400; }
-input[type=text], input[type=password], input[type=email], input[type=number], select {
+input[type=text], input[type=password], input[type=email], input[type=number], input[type=search], input[type=url], select {
   font: inherit; padding: .6rem .75rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-height: 42px; }
 input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
@@ -223,3 +223,13 @@ summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 input[type=url] { font: inherit; padding: .6rem .75rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-height: 42px; }
 .verify code.fp { flex: 1; word-break: break-all; }
 @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* sharing: permissions */
+.perms { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+.perms .perm { display: inline-flex; flex-direction: row; align-items: center; gap: .35rem; margin: 0; font-weight: 400; font-size: .9rem; white-space: nowrap; }
+.perms .perm:has(input:disabled) { opacity: .6; }
+.share-row { flex-wrap: wrap; }
+.share-controls { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.pill { display: inline-block; margin-top: .25rem; font-size: .75rem; padding: .1rem .5rem; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); width: fit-content; }
+.results:not(:empty) { margin: .5rem 0; max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+.results .files { margin: 0; }

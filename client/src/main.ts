@@ -68,6 +68,19 @@ function start(vault: c.Vault) {
   renderMeter();
   window.onhashchange = route;
   route();
+  // Finish shares that were waiting for someone to set up their account. The server can't do this:
+  // it never has the keys, so it needs the browser of someone who already has access.
+  const warned = new Set<string>();
+  const finish = async () => {
+    try {
+      const r = await drive.completePending();
+      r.skipped = r.skipped.filter((e) => !warned.has(e));
+      r.skipped.forEach((e) => warned.add(e));
+      if (r.skipped.length) toast(`Not shared with ${r.skipped.join(", ")}: their security code changed. Confirm with them, then share again.`, "error");
+    } catch { /* offline or signed out; try again later */ }
+  };
+  setTimeout(finish, 1500);
+  setInterval(finish, 2 * 60_000);
 }
 
 async function refreshMe() {

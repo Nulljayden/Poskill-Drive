@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { config, MAX_CHUNK_BYTES, CHUNK_OVERHEAD } from "./config.ts";
 import { audit, db, now } from "./db.ts";
 import { requireUser } from "./auth.ts";
-import { ancestors, getNode, httpError, isWithin, publicNode, str, subtree, userAccess, UUID_RE, type NodeRow } from "./access.ts";
+import { ancestors, getNode, httpError, isWithin, P_ALL, P_DELETE, P_WRITE, publicNode, str, subtree, userAccess, UUID_RE, type NodeRow } from "./access.ts";
 import { effectiveQuota, getSettings, releaseSpace, reserveSpace } from "./settings.ts";
 import { chunkSize, deleteBlobs, getChunk, putChunk } from "./storage.ts";
 
@@ -71,7 +71,7 @@ export function driveRoutes(app: FastifyInstance) {
     const acc = userAccess(uid, parent);
     if (!acc || acc.node.type !== "folder") throw httpError(404, "Not found");
     const rows = db.prepare("SELECT * FROM nodes WHERE parent_id = ? AND status = 'ready'").all(parent) as NodeRow[];
-    return { items: rows.map(publicNode) };
+    return { items: rows.map(publicNode), perms: acc.perms };
   });
 
   // The chain of folders from the top (of the drive, or of the share) down to a node,
@@ -89,31 +89,32 @@ export function driveRoutes(app: FastifyInstance) {
       share = { id: s.id, wrappedKey: s.wrapped_key, ownerEmail: s.email };
     }
     const nodes = chain.slice(start).map((a) => publicNode(getNode(a.id)!));
-    return { owner: acc.owner, share, nodes };
+    return { owner: acc.owner, perms: acc.perms, parentPerms: acc.parentPerms, share, nodes };
   });
 
   // ---------- creating ----------
   app.post("/api/folders", { preHandler: requireUser }, async (req, reply) => {
     const b = req.body as any;
     const id = str(b.id, 36, UUID_RE);
-    const parentId = ownParent(req.user!.id, b.parentId);
-    insertNode({ id, owner: req.user!.id, parentId, type: "folder", meta: str(b.encMeta, META_MAX), key: str(b.wrappedKey, KEY_MAX), size: 0, chunks: 0, status: "ready" });
+    const { parentId, ownerId } = writableParent(req.user!.id, b.parentId);
+    insertNode({ id, owner: ownerId, createdBy: req.user!.id, parentId, type: "folder", meta: str(b.encMeta, META_MAX), key: str(b.wrappedKey, KEY_MAX), size: 0, chunks: 0, status: "ready" });
     return reply.code(201).send({ id });
   });
 
   app.post("/api/files", { preHandler: requireUser, config: { rateLimit: { max: 600, timeWindow: "1 minute" } } }, async (req, reply) => {
     const b = req.body as any;
     const id = str(b.id, 36, UUID_RE);
-    const parentId = ownParent(req.user!.id, b.parentId);
+    const { parentId, ownerId } = writableParent(req.user!.id, b.parentId);
     const chunks = Number(b.chunkCount);
     const size = Number(b.size);
     if (!Number.isSafeInteger(chunks) || chunks < 1 || !Number.isSafeInteger(size) || size < chunks * CHUNK_OVERHEAD || size > chunks * MAX_CHUNK_BYTES) throw httpError(400, "Invalid size");
     const meta = str(b.encMeta, META_MAX), key = str(b.wrappedKey, KEY_MAX);
-    reserveSpace(req.user!.id, size);
+    // Files added to someone else's shared folder count against the folder owner's quota.
+    reserveSpace(ownerId, size);
     try {
-      insertNode({ id, owner: req.user!.id, parentId, type: "file", meta, key, size, chunks, status: "uploading" });
+      insertNode({ id, owner: ownerId, createdBy: req.user!.id, parentId, type: "file", meta, key, size, chunks, status: "uploading" });
     } catch (e) {
-      releaseSpace(req.user!.id, size);
+      releaseSpace(ownerId, size);
       throw e;
     }
     return reply.code(201).send({ id });
@@ -123,7 +124,7 @@ export function driveRoutes(app: FastifyInstance) {
     const { id, n } = req.params as any;
     const node = getNode(id);
     const idx = Number(n);
-    if (!node || node.owner_id !== req.user!.id || node.status !== "uploading") throw httpError(404, "Not found");
+    if (!node || uploader(node) !== req.user!.id || node.status !== "uploading") throw httpError(404, "Not found");
     if (!Number.isInteger(idx) || idx < 0 || idx >= node.chunk_count) throw httpError(400, "Bad chunk index");
     const body = req.body as Buffer;
     if (!Buffer.isBuffer(body) || body.length <= CHUNK_OVERHEAD || body.length > MAX_CHUNK_BYTES) throw httpError(400, "Bad chunk");
@@ -135,7 +136,7 @@ export function driveRoutes(app: FastifyInstance) {
   app.post("/api/files/:id/complete", { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
     const node = getNode(id);
-    if (!node || node.owner_id !== req.user!.id || node.status !== "uploading") throw httpError(404, "Not found");
+    if (!node || uploader(node) !== req.user!.id || node.status !== "uploading") throw httpError(404, "Not found");
     let total = 0;
     for (let i = 0; i < node.chunk_count; i++) {
       const s = await chunkSize(id, i);
@@ -161,12 +162,18 @@ export function driveRoutes(app: FastifyInstance) {
   app.patch("/api/nodes/:id", { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
     const b = req.body as any;
-    const node = getNode(id);
-    if (!node || node.owner_id !== req.user!.id || node.status !== "ready") throw httpError(404, "Not found");
-    if (b.encMeta !== undefined) db.prepare("UPDATE nodes SET enc_meta = ?, updated_at = ? WHERE id = ?").run(str(b.encMeta, META_MAX), now(), id);
+    const acc = userAccess(req.user!.id, id);
+    if (!acc) throw httpError(404, "Not found");
+    if (b.encMeta !== undefined) {
+      if (!(acc.perms & P_WRITE)) throw httpError(403, "You can only view this item.");
+      db.prepare("UPDATE nodes SET enc_meta = ?, updated_at = ? WHERE id = ?").run(str(b.encMeta, META_MAX), now(), id);
+    }
     if (b.parentId !== undefined) {
       // Moving re-encrypts the node key under the new parent's key (done in the browser).
-      const parentId = ownParent(req.user!.id, b.parentId);
+      // Collaborators can move things around inside a shared folder, but not move the shared item itself.
+      if (!(acc.parentPerms & P_WRITE)) throw httpError(403, "You can't move this item.");
+      const { parentId, ownerId } = writableParent(req.user!.id, b.parentId);
+      if (ownerId !== acc.node.owner_id) throw httpError(400, "Items can only be moved within the owner's drive.");
       if (parentId && isWithin(parentId, id)) throw httpError(400, "Cannot move a folder into itself");
       db.prepare("UPDATE nodes SET parent_id = ?, wrapped_key = ?, updated_at = ? WHERE id = ?").run(parentId, str(b.wrappedKey, KEY_MAX), now(), id);
     }
@@ -176,7 +183,12 @@ export function driveRoutes(app: FastifyInstance) {
   app.delete("/api/nodes/:id", { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
     const node = getNode(id);
-    if (!node || node.owner_id !== req.user!.id) throw httpError(404, "Not found");
+    if (!node) throw httpError(404, "Not found");
+    const acc = userAccess(req.user!.id, id);
+    // Allowed: the owner; someone with delete permission from a shared folder above it;
+    // or the person whose own upload was interrupted.
+    const ok = node.owner_id === req.user!.id || (acc && acc.parentPerms & P_DELETE) || (node.status === "uploading" && uploader(node) === req.user!.id);
+    if (!ok) throw httpError(acc ? 403 : 404, acc ? "You don't have permission to delete this." : "Not found");
     await deleteTree(id);
     return { ok: true };
   });
@@ -194,18 +206,22 @@ export async function deleteTree(id: string) {
   for (const n of all) if (n.type === "file") await deleteBlobs(n.id);
 }
 
-function ownParent(userId: string, parentId: unknown): string | null {
-  if (parentId === null || parentId === undefined || parentId === "root") return null;
-  const p = getNode(String(parentId));
-  if (!p || p.owner_id !== userId || p.type !== "folder" || p.status !== "ready") throw httpError(404, "Folder not found");
-  return p.id;
+const uploader = (n: NodeRow) => n.created_by ?? n.owner_id;
+
+/** Where new items may be created: the user's own top level, or a folder they own or may write to. */
+function writableParent(userId: string, parentId: unknown): { parentId: string | null; ownerId: string } {
+  if (parentId === null || parentId === undefined || parentId === "root") return { parentId: null, ownerId: userId };
+  const acc = userAccess(userId, String(parentId));
+  if (!acc || acc.node.type !== "folder") throw httpError(404, "Folder not found");
+  if (!(acc.perms & P_WRITE)) throw httpError(403, "You can only view this folder.");
+  return { parentId: acc.node.id, ownerId: acc.node.owner_id };
 }
 
-function insertNode(n: { id: string; owner: string; parentId: string | null; type: string; meta: string; key: string; size: number; chunks: number; status: string }) {
+function insertNode(n: { id: string; owner: string; createdBy: string; parentId: string | null; type: string; meta: string; key: string; size: number; chunks: number; status: string }) {
   const t = now();
   try {
-    db.prepare("INSERT INTO nodes (id, owner_id, parent_id, type, enc_meta, wrapped_key, size_bytes, chunk_count, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
-      n.id, n.owner, n.parentId, n.type, n.meta, n.key, n.size, n.chunks, n.status, t, t,
+    db.prepare("INSERT INTO nodes (id, owner_id, parent_id, type, enc_meta, wrapped_key, size_bytes, chunk_count, status, created_at, updated_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      n.id, n.owner, n.parentId, n.type, n.meta, n.key, n.size, n.chunks, n.status, t, t, n.createdBy,
     );
   } catch (e: any) {
     if (String(e.code).startsWith("SQLITE_CONSTRAINT")) throw httpError(409, "Already exists");

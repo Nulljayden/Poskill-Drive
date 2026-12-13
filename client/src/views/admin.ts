@@ -1,3 +1,4 @@
+import { directorySection, updatesSection } from "./admin-system";
 import { api, type Me } from "../api";
 import { clear, confirmDialog, formatBytes, formatDate, h, parseBytes, promptDialog, toast } from "../ui";
 import { limitFields, ssoFields } from "./forms";
@@ -66,6 +67,8 @@ export async function adminView(main: HTMLElement, me: Me) {
       stat("Storage used", `${formatBytes(ov.totalUsedBytes)}${s.globalStorageBytes ? " of " + formatBytes(s.globalStorageBytes) : ""}`)),
     h("section", { class: "card" }, h("h2", null, "Limits & access"), settingsForm),
     h("section", { class: "card" }, h("h2", null, "Single sign-on"), ssoForm),
+    await directorySection(),
+    await updatesSection(),
     h("section", { class: "card" }, h("h2", null, "Users"), h("div", { class: "table-wrap" }, table)),
     h("section", { class: "card" }, h("h2", null, "Audit log"), h("div", { class: "table-wrap" }, h("table", { class: "users" },
       h("thead", null, h("tr", null, ["When", "Who", "Action", "Detail", "IP"].map((t) => h("th", null, t)))),

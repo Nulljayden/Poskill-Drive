@@ -135,6 +135,7 @@ export function promptDialog(title: string, label: string, initial = "", action 
   });
 }
 
-export function clear(el: Element) {
+export function clear<T extends Element>(el: T): T {
   while (el.firstChild) el.removeChild(el.firstChild);
+  return el;
 }

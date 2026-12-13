@@ -15,6 +15,13 @@ export interface Instance {
   oidcAdminGroup: string;     // members of this SSO group are made admins when they sign in
   oidcGroupsClaim: string;
   requireVerifiedEmail: boolean; // refuse sign-in when the provider says the email is unverified
+  directoryProvider: "none" | "authentik" | "keycloak"; // where name / group search looks people up
+  directoryUrl: string;       // Authentik base URL (defaults to the issuer's origin)
+  directoryToken: string;     // Authentik API token (Keycloak uses the SSO client's own credentials)
+  truenasUrl: string;         // e.g. https://192.168.1.10, for one-click updates
+  truenasApiKey: string;
+  truenasAppName: string;
+  truenasCertSha256: string;  // pinned certificate fingerprint when TrueNAS uses a self-signed certificate
   setupStage: SetupStage;
   setupCodeHash: string;      // SHA-256 of the one-time code printed in the logs
   setupClaimHash: string;     // SHA-256 of the cookie given to the browser that is doing setup
@@ -31,6 +38,13 @@ const DEFAULTS: Instance = {
   oidcAdminGroup: "",
   oidcGroupsClaim: "groups",
   requireVerifiedEmail: true,
+  directoryProvider: "none",
+  directoryUrl: "",
+  directoryToken: "",
+  truenasUrl: "",
+  truenasApiKey: "",
+  truenasAppName: "poskill-drive",
+  truenasCertSha256: "",
   setupStage: "sso",
   setupCodeHash: "",
   setupClaimHash: "",

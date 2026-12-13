@@ -3,6 +3,7 @@ import * as oidc from "openid-client";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { audit, db, now } from "./db.ts";
 import { getSettings } from "./settings.ts";
+import { linkSharesToUser } from "./access.ts";
 import { getInstance, isSecure, matchesHash, onInstanceChange, ssoConfigured, updateInstance } from "./instance.ts";
 
 // "__Host-" cookies are locked to this exact site and HTTPS; plain names are used only for local http testing.
@@ -231,6 +232,7 @@ export function authRoutes(app: FastifyInstance) {
       }
     }
     db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").run(now(), user.id);
+    linkSharesToUser(user.id, email);
     createSession(req, reply, user.id);
     audit(user.id, "login", "", req.ip);
     return reply.redirect("/");

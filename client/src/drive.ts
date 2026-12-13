@@ -3,6 +3,28 @@ import * as c from "./crypto";
 
 export interface Meta { name: string; mime?: string; size?: number; mtime?: number }
 export interface Item extends ApiNode { meta: Meta; key: c.SymKey; broken?: boolean }
+export interface SharedItem extends Item { shareId: string; ownerEmail: string; ownerName: string; sharedAt: number; perms: number }
+
+// Permissions a share can carry. Read is always included.
+export const P_READ = 1, P_WRITE = 2, P_DELETE = 4, P_ADMIN = 8, P_ALL = 15;
+export const PERM_LABELS: [number, string][] = [[P_READ, "Read"], [P_WRITE, "Write"], [P_DELETE, "Delete"], [P_ADMIN, "Admin"]];
+export function permsText(p: number) {
+  return PERM_LABELS.filter(([b]) => p & b).map(([, l]) => l).join(", ");
+}
+
+/** Someone to share with: found by name in the SSO directory or among people who already signed in. */
+export interface Person { email: string; name: string; userId: string | null; publicKey: string | null }
+
+// Security codes seen before, so a silently swapped key is noticed ("trust on first use").
+const KNOWN = "poskill:known-keys";
+function knownKeys(): Record<string, string> { try { return JSON.parse(localStorage.getItem(KNOWN) ?? "{}"); } catch { return {}; } }
+export function rememberKey(email: string, fp: string) { const k = knownKeys(); k[email] = fp; localStorage.setItem(KNOWN, JSON.stringify(k)); }
+/** Returns the security code, and whether it differs from the one seen before for this person. */
+export async function checkKey(email: string, publicKey: string) {
+  const fp = await c.fingerprint(publicKey);
+  const prev = knownKeys()[email];
+  return { fp, changed: !!prev && prev !== fp };
+}
 
 /** The state of an unlocked session. Keys live only in memory and are gone when the tab closes. */
 export class Drive {
@@ -27,8 +49,8 @@ export class Drive {
   }
 
   /** Ensure the key for a folder is known (e.g. after a page reload deep inside a folder). */
-  async keyFor(nodeId: string): Promise<{ key: c.SymKey; crumbs: { id: string; name: string }[]; owner: boolean; shareOwner?: string }> {
-    const path = await api.get<{ owner: boolean; share: any; nodes: ApiNode[] }>(`/api/nodes/${nodeId}/path`);
+  async keyFor(nodeId: string): Promise<{ key: c.SymKey; crumbs: { id: string; name: string }[]; owner: boolean; shareOwner?: string; perms: number; parentPerms: number }> {
+    const path = await api.get<{ owner: boolean; perms: number; parentPerms: number; share: any; nodes: ApiNode[] }>(`/api/nodes/${nodeId}/path`);
     let key: c.SymKey;
     const crumbs: { id: string; name: string }[] = [];
     const first = path.nodes[0];
@@ -40,7 +62,7 @@ export class Drive {
       this.keys.set(n.id, key);
       crumbs.push({ id: n.id, name: (await c.openMeta<Meta>(key, n.id, n.encMeta)).name });
     }
-    return { key, crumbs, owner: path.owner, shareOwner: path.share?.ownerEmail };
+    return { key, crumbs, owner: path.owner, shareOwner: path.share?.ownerEmail, perms: path.perms, parentPerms: path.parentPerms };
   }
 
   async list(folderId: string | null): Promise<Item[]> {
@@ -49,20 +71,21 @@ export class Drive {
     return this.decorate(items, parentKey);
   }
 
-  async incoming() {
-    const { items } = await api.get<{ items: { shareId: string; shareKey: string; ownerEmail: string; ownerName: string; sharedAt: number; node: ApiNode }[] }>("/api/shares/incoming");
-    const out: (Item & { shareId: string; ownerEmail: string; sharedAt: number })[] = [];
-    for (const s of items) {
+  async incoming(): Promise<{ items: SharedItem[]; waiting: { shareId: string; ownerEmail: string; ownerName: string; sharedAt: number }[] }> {
+    const r = await api.get<{ items: { shareId: string; shareKey: string; perms: number; ownerEmail: string; ownerName: string; sharedAt: number; node: ApiNode }[]; waiting: any[] }>("/api/shares/incoming");
+    const out: SharedItem[] = [];
+    for (const s of r.items) {
+      const extra = { shareId: s.shareId, ownerEmail: s.ownerEmail, ownerName: s.ownerName, sharedAt: s.sharedAt, perms: s.perms };
       try {
         const key = await c.shareUnwrap(this.vault.privateKey, s.shareKey, c.shareAad(s.node.id, this.vault.userId));
         const meta = await c.openMeta<Meta>(key, s.node.id, s.node.encMeta);
         this.keys.set(s.node.id, key);
-        out.push({ ...s.node, key, meta, shareId: s.shareId, ownerEmail: s.ownerEmail, sharedAt: s.sharedAt });
+        out.push({ ...s.node, key, meta, ...extra });
       } catch {
-        out.push({ ...s.node, key: null as any, meta: { name: "⚠ Unreadable share" }, broken: true, shareId: s.shareId, ownerEmail: s.ownerEmail, sharedAt: s.sharedAt });
+        out.push({ ...s.node, key: null as any, meta: { name: "⚠ Unreadable share" }, broken: true, ...extra });
       }
     }
-    return out;
+    return { items: out, waiting: r.waiting };
   }
 
   // ---------- writing ----------
@@ -119,9 +142,40 @@ export class Drive {
   }
 
   // ---------- sharing ----------
-  async shareWith(item: Item, recipient: { id: string; publicKey: string }) {
-    const wrappedKey = await c.shareWrap(recipient.publicKey, item.key, c.shareAad(item.id, recipient.id));
-    await api.post("/api/shares", { nodeId: item.id, recipientId: recipient.id, wrappedKey });
+  /** Shares with a person. If they've set up their account, the item's key is encrypted to them now;
+   *  otherwise the share waits and is finished automatically (see completePending) after they sign in. */
+  async shareWith(item: Item, p: Person, perms: number) {
+    let wrappedKey: string | undefined;
+    if (p.userId && p.publicKey) {
+      wrappedKey = await c.shareWrap(p.publicKey, item.key, c.shareAad(item.id, p.userId));
+      rememberKey(p.email, await c.fingerprint(p.publicKey));
+    }
+    await api.post("/api/shares", { nodeId: item.id, email: p.email, name: p.name, perms, wrappedKey });
+  }
+
+  shareWithGroup(item: Item, g: { id: string; name: string }, perms: number) {
+    return api.post("/api/group-shares", { nodeId: item.id, groupId: g.id, groupName: g.name, perms });
+  }
+
+  /** Encrypts item keys for people who were invited before they had set up their account
+   *  (or who joined a shared group). Only runs for items this user owns or manages.
+   *  A person whose security code changed is skipped and reported instead. */
+  async completePending(): Promise<{ done: number; skipped: string[] }> {
+    const { items } = await api.get<{ items: { shareId: string; nodeId: string; recipientId: string; email: string; publicKey: string }[] }>("/api/shares/to-complete");
+    let done = 0;
+    const skipped: string[] = [];
+    for (const t of items) {
+      try {
+        const { fp, changed } = await checkKey(t.email, t.publicKey);
+        if (changed) { skipped.push(t.email); continue; }
+        const key = this.keys.get(t.nodeId) ?? (await this.keyFor(t.nodeId)).key;
+        const wrappedKey = await c.shareWrap(t.publicKey, key, c.shareAad(t.nodeId, t.recipientId));
+        await api.post(`/api/shares/${t.shareId}/complete`, { wrappedKey });
+        rememberKey(t.email, fp);
+        done++;
+      } catch { /* try again next time */ }
+    }
+    return { done, skipped };
   }
 
   async createLink(item: Item, opts: { password: string | null; expiresAt: number | null; maxDownloads: number | null }) {

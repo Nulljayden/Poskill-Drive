@@ -10,6 +10,11 @@ RUN npm run build && npm prune --omit=dev
 
 # ---- run ----
 FROM node:22-bookworm-slim
+# Filled in by the GitHub workflow so the Admin page can tell which version is running.
+ARG APP_REVISION=dev
+ARG APP_BUILT_AT=
+ARG IMAGE_TAG=
+ENV APP_REVISION=$APP_REVISION APP_BUILT_AT=$APP_BUILT_AT IMAGE_TAG=$IMAGE_TAG
 ENV NODE_ENV=production DATA_DIR=/data PORT=8080
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules

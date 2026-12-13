@@ -31,7 +31,14 @@ file key   ─► file metadata + every content chunk
   total chunks, user ID). The server cannot swap files, reorder/drop chunks, move keys between items,
   or feed a user someone else's key material without decryption failing loudly.
 - **Sharing with a user**: the item key is encrypted to the recipient's public key (ephemeral ECDH +
-  HKDF + AES-GCM). Sharing a folder shares everything inside it. Recipients get read-only access.
+  HKDF + AES-GCM). Sharing a folder shares everything inside it. Each share carries permissions
+  (Read / Write / Delete / Admin), which the server enforces on every request; nobody can grant more
+  than they hold. Files a collaborator adds are encrypted under the shared folder's key and belong
+  to (and count against) the folder's owner.
+- **Waiting shares**: sharing with someone who hasn't set up their account stores only their email and
+  the permissions. No key exists for them yet. When they have a public key, the browser of the owner
+  (or of someone with Admin on the item) encrypts the key to them automatically — after checking the
+  security code against the one it saw before, and refusing if it changed.
 - **Security codes**: each user has a security code (fingerprint of their public key) in Settings.
   The share dialog shows the recipient's code; comparing it in person or on a call proves the server
   did not substitute its own key. The app also warns if a contact's code changes.
@@ -65,6 +72,12 @@ file key   ─► file metadata + every content chunk
 - Changing passphrase or recovery key requires proof the vault is unlocked, so a stolen session
   cookie alone cannot lock a user out.
 - Rate limiting on all endpoints, tighter on sign-in, user lookup and links.
+- SSO directory search is read-only (names, emails, groups). Its token is stored server-side and never
+  sent to browsers.
+- TrueNAS updates use a key you create for a dedicated user with only the *Apps Write* role, over
+  `wss://` only (with an optional pinned certificate fingerprint; the key is never sent before the
+  certificate checks out). The key can update/restart apps — it can't read datasets or files. Even so,
+  anyone who gets admin on the drive can trigger an update, so keep admin accounts few and use MFA.
 - Container runs as non-root, read-only filesystem, all capabilities dropped. SQLite `secure_delete`.
 
 ## Limits you should know about (honest list)
@@ -82,6 +95,13 @@ file key   ─► file metadata + every content chunk
    use the admin "max file size" setting to suit your users' devices.
 6. **SSO account takeover** gets an attacker a session, but not the files — they still need the vault
    passphrase. Enable MFA in your identity provider anyway.
+7. **Group shares and waiting shares trust your SSO and this server to say who someone is.** Whoever
+   controls group membership in your SSO (or the server's database) can add a person to a shared group,
+   and browsers with access will then encrypt the key to that person. Direct shares to people who've
+   already set up their account don't have this weakness (you see and can verify their security code
+   before sharing). For the most sensitive data, share with individuals and compare security codes.
+8. **Write permission is trusted.** Someone with Write can add, rename and move things inside
+   the shared folder, and Delete can remove them. Only grant those to people you'd trust with the files.
 
 ## Reporting a vulnerability
 Please open a private security advisory on the repository rather than a public issue.

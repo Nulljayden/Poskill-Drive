@@ -134,6 +134,50 @@ It then opens full-screen with its own icon like a normal app.
 Admins can also disable users (signs them out everywhere), make/remove admins, delete a user and all
 their data, and read the audit log (sign-ins, shares, admin actions — never file names).
 
+### Sharing with people and groups
+Open a file or folder's **⋮ → Share**, type part of someone's **name** (or email) and pick them.
+Choose what they may do:
+
+| Permission | Lets them |
+|---|---|
+| **Read** | Open, preview and download (always included) |
+| **Write** | Upload into the folder, create folders, rename, move things around inside it |
+| **Delete** | Delete things inside the folder |
+| **Admin** | Share it with others and create links (never more than they have themselves) |
+
+Permissions are per share and can be changed or removed any time from the same dialog. Files people
+add to your shared folder count against **your** storage, because they're in your drive.
+
+**Someone who has never signed in?** Share anyway. Their entry shows *"Waiting for them to sign in"*.
+After they sign in and choose a passphrase, your browser (or that of anyone with Admin on the item)
+finishes the share automatically the next time it's open. The server can't do this step itself,
+because it never has the keys.
+
+### SSO directory (find anyone by name, share with groups) — optional
+Without this, the search finds only people who've already signed in to the drive (or type a full email).
+Admin → **SSO directory**:
+- **Authentik**: Directory → Tokens and App passwords → Create, intent **API Token**, owned by a user
+  that may view users and groups (a dedicated service account is best). Paste the token. Address can be
+  left blank (uses your SSO issuer's server).
+- **Keycloak**: on the drive's client turn on *Client authentication* and *Service accounts roles*, then
+  under *Service accounts roles* assign **realm-management → view-users**. No token needed.
+
+**Test & save** only saves if a test search works. Group shares follow the group: new members get
+access (once they've set up their account), removed members lose it within about 10 minutes.
+
+### Updates (one click, through TrueNAS) — optional
+Admin → **Updates** shows the running version and whether a newer image has been published.
+To update from there, connect TrueNAS once:
+1. TrueNAS → Credentials → Users → **Add** a user just for this (e.g. `drive-updater`), no shell, no SMB.
+2. Credentials → Groups → **Privileges** → Add a privilege with only the **Apps Write** role, for that user's group.
+3. Top-right user menu → **API Keys** → Add, for that user. Copy the key.
+4. In Admin → Updates enter `https://<your TrueNAS>`, the key and the app name (as shown in TrueNAS → Apps).
+   If TrueNAS uses its default self-signed certificate, you'll be shown its fingerprint; compare it with
+   Credentials → Certificates in TrueNAS and click *trust* only if it matches.
+
+**Update now** asks TrueNAS to pull the newest image and redeploy the app (about a minute of downtime;
+files and settings are kept). Only `https://` is accepted — TrueNAS revokes any API key sent over plain http.
+
 Quotas count encrypted size (about 28 bytes more per 4 MB than the original).
 
 ---

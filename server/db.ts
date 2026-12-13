@@ -144,6 +144,48 @@ const migrations: string[] = [
     ip TEXT NOT NULL DEFAULT ''
   );
   `,
+  // v2: per-share permissions, group shares, shares to people who haven't signed in yet
+  `
+  CREATE TABLE group_shares (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    group_ref TEXT NOT NULL,            -- the group's id in the SSO directory
+    group_name TEXT NOT NULL,
+    perms INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    synced_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (node_id, group_ref)
+  );
+
+  CREATE TABLE shares_v2 (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- owner of the shared item
+    recipient_id TEXT REFERENCES users(id) ON DELETE CASCADE,        -- NULL until they first sign in
+    recipient_email TEXT NOT NULL,
+    recipient_name TEXT NOT NULL DEFAULT '',
+    wrapped_key TEXT,                   -- NULL until someone holding the key encrypts it to their public key
+    perms INTEGER NOT NULL DEFAULT 1,   -- 1 read, 2 write, 4 delete, 8 admin (manage sharing)
+    group_share_id TEXT REFERENCES group_shares(id) ON DELETE CASCADE,
+    dismissed INTEGER NOT NULL DEFAULT 0,  -- recipient removed a group share from their list
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL
+  );
+  INSERT INTO shares_v2 (id, node_id, owner_id, recipient_id, recipient_email, recipient_name, wrapped_key, perms, created_by, created_at)
+    SELECT s.id, s.node_id, s.owner_id, s.recipient_id, u.email, u.name, s.wrapped_key, 1, s.owner_id, s.created_at
+    FROM shares s JOIN users u ON u.id = s.recipient_id;
+  DROP TABLE shares;
+  ALTER TABLE shares_v2 RENAME TO shares;
+  CREATE UNIQUE INDEX shares_unique ON shares(node_id, recipient_email, COALESCE(group_share_id, ''));
+  CREATE INDEX shares_recipient ON shares(recipient_id);
+  CREATE INDEX shares_email ON shares(recipient_email);
+  CREATE INDEX shares_node ON shares(node_id);
+
+  ALTER TABLE nodes ADD COLUMN created_by TEXT;  -- who uploaded/created it (may be a collaborator)
+  ALTER TABLE links ADD COLUMN created_by TEXT;
+  `,
 ];
 
 db.exec("CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)");

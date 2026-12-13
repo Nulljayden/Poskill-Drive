@@ -13,6 +13,7 @@ import { authRoutes, cleanupSessions, loadSession } from "./auth.ts";
 import { cleanupStaleUploads, driveRoutes } from "./routes-drive.ts";
 import { shareRoutes } from "./routes-share.ts";
 import { adminRoutes } from "./routes-admin.ts";
+import { systemRoutes } from "./routes-system.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(here, "public");
@@ -85,6 +86,7 @@ export async function buildApp() {
   driveRoutes(app);
   shareRoutes(app);
   adminRoutes(app);
+  systemRoutes(app);
 
   if (existsSync(publicDir)) {
     await app.register(fastifyStatic, {
