@@ -1,4 +1,6 @@
-# Poskill Drive — put this behind an HTTPS reverse proxy (Caddy, Traefik, Nginx Proxy Manager, ...).
+# Poskill Drive — for building from source with `docker compose` in a clone of this repo.
+# On TrueNAS "Install via YAML", use deploy/truenas.yaml instead (it pulls a ready-made image).
+# Put this behind an HTTPS reverse proxy (Caddy, Traefik, Nginx Proxy Manager, ...).
 # HTTPS is required: browsers only allow the encryption APIs and app install on secure origins.
 services:
   drive:

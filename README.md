@@ -76,10 +76,21 @@ drive.example.com {
 Upload size: each request carries at most ~4 MB, so no special proxy body-size settings are needed
 (Nginx's default 1 MB is too small, though — set `client_max_body_size 8m;`).
 
-**TrueNAS SCALE:** create a dataset (e.g. `tank/apps/poskill-drive`), change the volume in
-`docker-compose.yml` to that path, and use *Apps → Discover → Custom App → Install via YAML*,
-or build the image elsewhere and push it to your registry. Make sure the dataset is writable by
-UID 1000 (the container runs as the unprivileged `node` user). Enable ZFS snapshots on it for backups.
+### TrueNAS SCALE (Install via YAML)
+Use [`deploy/truenas.yaml`](deploy/truenas.yaml). It pulls the ready-made image
+`ghcr.io/nulljayden/poskill-drive` (built automatically by GitHub Actions) and keeps all settings
+in the one file, so nothing needs to be cloned or built on the NAS.
+
+1. **Datasets → Add Dataset**, e.g. `tank/apps/poskill-drive`, preset **Apps** (owned by `apps`, UID 568).
+2. Open `deploy/truenas.yaml`, replace every value marked `CHANGE` (dataset path, `PUBLIC_URL`, SSO details, admin email).
+3. **Apps → Discover Apps → ⋮ → Install via YAML**, name it `poskill-drive`, paste the file, **Save**.
+4. Point your reverse proxy at `<nas-ip>:8080` with HTTPS.
+5. Turn on periodic snapshots for the dataset.
+
+If the image pull fails with "denied" / "unauthorized", the package is still private: on GitHub open
+your profile → **Packages → poskill-drive → Package settings → Change visibility → Public**
+(the image contains only the app's code, no data or secrets). Alternatively keep it private and add a
+GHCR credential under **Apps → Configuration → Manage Container Images / Registries**.
 
 ### 4. First sign-in
 Open `https://drive.example.com`, sign in, choose a passphrase, save the recovery key.
