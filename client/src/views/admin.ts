@@ -27,7 +27,7 @@ export async function adminView(main: HTMLElement, me: Me) {
       try { await api.put("/api/admin/sso", sso.values()); toast("SSO settings saved"); } catch (err: any) { toast(err.message, "error"); }
       ssoBtn.disabled = false;
     },
-  }, h("div", { class: "alert subtle" }, "Changing these affects everyone's sign-in. If you lock yourself out, run ", h("code", null, "node dist/server.js reset-sso"), " in the container's shell to reopen setup."),
+  }, h("div", { class: "alert subtle" }, h("span", null, "Changing these affects everyone's sign-in. If you lock yourself out, run ", h("code", null, "node dist/server.js reset-sso"), " in the container's shell to reopen setup.")),
     sso.el, h("div", { class: "actions" }, ssoBtn));
 
   const table = h("table", { class: "users" },
@@ -38,7 +38,7 @@ export async function adminView(main: HTMLElement, me: Me) {
       h("td", null, u.quotaBytes === null ? `Default (${s.defaultUserQuotaBytes ? formatBytes(s.defaultUserQuotaBytes) : "unlimited"})` : u.quotaBytes === 0 ? "Unlimited" : formatBytes(u.quotaBytes)),
       h("td", null, String(u.fileCount)),
       h("td", null, formatDate(u.lastLoginAt)),
-      h("td", { class: "row gap wrap" },
+      h("td", null, h("div", { class: "actions-cell" },
         h("button", { class: "link-btn", onclick: async () => {
           const v = await promptDialog(`Quota for ${u.email}`, "Quota (e.g. 50 GB, 0 = unlimited, 'default' = use default)", u.quotaBytes === null ? "default" : formatBytes(u.quotaBytes));
           if (v === null) return;
@@ -54,7 +54,7 @@ export async function adminView(main: HTMLElement, me: Me) {
             await api.del(`/api/admin/users/${u.id}`).catch((e) => toast(e.message, "error")); reload();
           }
         } }, "Delete") : null,
-      ),
+      )),
     ))),
   );
 
@@ -69,8 +69,34 @@ export async function adminView(main: HTMLElement, me: Me) {
     h("section", { class: "card" }, h("h2", null, "Users"), h("div", { class: "table-wrap" }, table)),
     h("section", { class: "card" }, h("h2", null, "Audit log"), h("div", { class: "table-wrap" }, h("table", { class: "users" },
       h("thead", null, h("tr", null, ["When", "Who", "Action", "Detail", "IP"].map((t) => h("th", null, t)))),
-      h("tbody", null, log.map((l) => h("tr", null, h("td", null, formatDate(l.at)), h("td", null, l.email ?? "—"), h("td", null, l.action), h("td", { class: "detail" }, l.detail), h("td", null, l.ip))))))),
+      h("tbody", null, log.map((l) => h("tr", null, h("td", null, formatDate(l.at)), h("td", null, l.email ?? "—"), h("td", null, l.action), h("td", { class: "detail" }, readableDetail(l.detail)), h("td", null, l.ip))))))),
   );
+}
+
+const LABELS: Record<string, string> = {
+  globalStorageBytes: "Total storage", defaultUserQuotaBytes: "Default quota", maxFileBytes: "Max file size", quotaBytes: "Quota",
+  maxLinkDays: "Max link days", sessionIdleMinutes: "Idle sign-out (min)", sessionMaxHours: "Max session (h)",
+  autoProvision: "Auto sign-up", allowLinks: "Share links", allowedEmailDomains: "Allowed domains", disabled: "Disabled", isAdmin: "Admin",
+};
+/** Turns stored JSON details ({"maxFileBytes":5368709120,...}) into "Max file size: 5 GB, ...". */
+function readableDetail(detail: string): string {
+  const i = detail.indexOf("{");
+  if (i < 0) return detail;
+  try {
+    const obj = JSON.parse(detail.slice(i));
+    const parts = Object.entries(obj).map(([k, v]) => {
+      let val: string;
+      if (/Bytes$/.test(k)) val = v === null ? "default" : v === 0 ? "unlimited" : formatBytes(v as number);
+      else if (Array.isArray(v)) val = v.length ? v.join(", ") : "any";
+      else if (typeof v === "boolean") val = v ? "on" : "off";
+      else val = String(v);
+      return `${LABELS[k] ?? k}: ${val}`;
+    });
+    const prefix = detail.slice(0, i).trim();
+    return (prefix ? prefix + " — " : "") + parts.join(" · ");
+  } catch {
+    return detail;
+  }
 }
 
 function stat(label: string, value: string) {

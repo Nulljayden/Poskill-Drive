@@ -56,8 +56,13 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
   // ----- list -----
   const list = h("ul", { class: "files" });
   if (!items.length) {
-    main.appendChild(h("div", { class: "empty" },
-      sharedList ? "Nothing has been shared with you yet." : canWrite ? h("div", null, h("p", null, "This folder is empty."), h("p", { class: "muted" }, "Upload files or drop them here.")) : "This folder is empty."));
+    main.appendChild(h("div", { class: "empty empty-big" },
+      icon(sharedList ? "users" : "folder", "icon empty-icon"),
+      h("p", null, h("strong", null, sharedList ? "Nothing has been shared with you yet" : "This folder is empty")),
+      h("p", null, sharedList ? "When someone shares a file or folder with you, it appears here." : canWrite ? "Upload files, or drag and drop them anywhere on this page." : ""),
+      canWrite ? h("div", { class: "row gap" },
+        h("button", { class: "btn", onclick: newFolder }, icon("plus"), "New folder"),
+        h("button", { class: "btn primary", onclick: () => fileInput.click() }, icon("upload"), "Upload files")) : null));
   }
   for (const it of items) {
     const sub = it.type === "folder" ? "Folder" : formatBytes(it.meta.size ?? 0);
