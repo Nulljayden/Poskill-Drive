@@ -59,6 +59,15 @@ export function reserveSpace(userId: string, bytes: number) {
   }).immediate();
 }
 
+/** Moves storage use from one user to another (an item moved into someone else's folder). Call inside a transaction. */
+export function transferSpace(fromId: string, toId: string, bytes: number) {
+  const u = db.prepare("SELECT used_bytes, quota_bytes FROM users WHERE id = ?").get(toId) as { used_bytes: number; quota_bytes: number | null };
+  const quota = effectiveQuota(u.quota_bytes);
+  if (quota > 0 && u.used_bytes + bytes > quota) throw new LimitError("There isn't enough space left in the destination owner's storage.");
+  db.prepare("UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?").run(bytes, toId);
+  releaseSpace(fromId, bytes);
+}
+
 export function releaseSpace(userId: string, bytes: number) {
   db.prepare("UPDATE users SET used_bytes = MAX(0, used_bytes - ?) WHERE id = ?").run(bytes, userId);
 }

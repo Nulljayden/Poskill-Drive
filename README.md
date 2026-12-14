@@ -148,6 +148,7 @@ Everything below happens on your device, so it works the same with end-to-end en
 | **Download several / a folder** | Select → **Download**, or **⋮ → Download as zip** on a folder |
 | **Upload a folder** | **New → Upload a folder**, or drag a folder onto the page (desktop) |
 | **Copy / move / delete many** | Select → **Copy to…**, **Move to…**, **Delete**. **⋮ → Make a copy** duplicates in place. From *Shared with me*, **Save a copy to…** puts a copy in your own drive. |
+| **Between your drive and shared folders** | In the Copy / Move picker, switch between **My Drive** and **Shared with me** (folders you have Write on). Copying works both ways. Moving into someone's shared folder makes them the owner (it uses their storage); moving out of a shared folder into your drive needs Write **and** Delete there. Shares and links you had set on moved items are removed — they get access from their new folder. |
 | **Find something in a folder** | **Filter this folder** box, and sort by name, newest or largest |
 
 Large zips and archives are processed in your browser's memory; on phones keep them to a few hundred MB.

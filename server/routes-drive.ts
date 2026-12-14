@@ -4,7 +4,7 @@ import { config, MAX_CHUNK_BYTES, CHUNK_OVERHEAD } from "./config.ts";
 import { audit, db, now } from "./db.ts";
 import { requireUser } from "./auth.ts";
 import { ancestors, getNode, httpError, isWithin, P_ALL, P_DELETE, P_WRITE, publicNode, str, subtree, userAccess, UUID_RE, type NodeRow } from "./access.ts";
-import { effectiveQuota, getSettings, releaseSpace, reserveSpace } from "./settings.ts";
+import { effectiveQuota, getSettings, releaseSpace, reserveSpace, transferSpace } from "./settings.ts";
 import { chunkSize, deleteBlobs, deleteRevisionBlobs, getChunk, putChunk } from "./storage.ts";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -245,12 +245,23 @@ export function driveRoutes(app: FastifyInstance) {
     }
     if (b.parentId !== undefined) {
       // Moving re-encrypts the node key under the new parent's key (done in the browser).
-      // Collaborators can move things around inside a shared folder, but not move the shared item itself.
-      if (!(acc.parentPerms & P_WRITE)) throw httpError(403, "You can't move this item.");
       const { parentId, ownerId } = writableParent(req.user!.id, b.parentId);
-      if (ownerId !== acc.node.owner_id) throw httpError(400, "Items can only be moved within the owner's drive.");
       if (parentId && isWithin(parentId, id)) throw httpError(400, "Cannot move a folder into itself");
-      db.prepare("UPDATE nodes SET parent_id = ?, wrapped_key = ?, updated_at = ? WHERE id = ?").run(parentId, str(b.wrappedKey, KEY_MAX), now(), id);
+      const wrapped = str(b.wrappedKey, KEY_MAX);
+      if (ownerId === acc.node.owner_id) {
+        // Within the same person's drive. Collaborators can move things around inside a shared folder,
+        // but not move the shared item itself.
+        if (!(acc.parentPerms & P_WRITE)) throw httpError(403, "You can't move this item.");
+        db.prepare("UPDATE nodes SET parent_id = ?, wrapped_key = ?, updated_at = ? WHERE id = ?").run(parentId, wrapped, now(), id);
+      } else {
+        // Into someone else's drive (e.g. from your files into a folder shared with you, or back).
+        // That takes the item out of its current place, so it needs Write and Delete there.
+        if (!acc.owner && (acc.parentPerms & (P_WRITE | P_DELETE)) !== (P_WRITE | P_DELETE)) {
+          throw httpError(403, "You can't move this out of the shared folder. Moving it out needs Write and Delete permission; you can copy it instead.");
+        }
+        changeOwner(id, acc.node.owner_id, ownerId, parentId, wrapped);
+        audit(req.user!.id, "node.moved_between_drives", "", req.ip);
+      }
     }
     return { ok: true };
   });
@@ -267,6 +278,26 @@ export function driveRoutes(app: FastifyInstance) {
     await deleteTree(id);
     return { ok: true };
   });
+}
+
+/** Moves an item (and everything in it) into another person's drive. The item now belongs to them and
+ *  counts against their storage. Its own shares and links are removed: they were the previous owner's
+ *  choices, and it now gets its access from the folder it was moved into. */
+function changeOwner(id: string, fromId: string, toId: string, parentId: string | null, wrappedKey: string) {
+  db.transaction(() => {
+    const all = subtree(id);
+    const ids = all.map((n) => n.id);
+    const busy = db.prepare("SELECT 1 FROM nodes WHERE id = ? AND status = 'uploading'");
+    const editing = db.prepare("SELECT 1 FROM revisions WHERE node_id = ? AND status = 'uploading'");
+    if (ids.some((n) => busy.get(n) || editing.get(n))) throw httpError(409, "Something in there is still uploading or being saved. Try again when it's finished.");
+    transferSpace(fromId, toId, all.reduce((t, n) => t + n.size_bytes, 0));
+    const setOwner = db.prepare("UPDATE nodes SET owner_id = ? WHERE id = ?");
+    const dropShares = db.prepare("DELETE FROM shares WHERE node_id = ?");
+    const dropGroups = db.prepare("DELETE FROM group_shares WHERE node_id = ?");
+    const dropLinks = db.prepare("DELETE FROM links WHERE node_id = ?");
+    for (const n of ids) { setOwner.run(toId, n); dropShares.run(n); dropGroups.run(n); dropLinks.run(n); }
+    db.prepare("UPDATE nodes SET parent_id = ?, wrapped_key = ?, updated_at = ? WHERE id = ?").run(parentId, wrappedKey, now(), id);
+  }).immediate();
 }
 
 export async function deleteTree(id: string) {

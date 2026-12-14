@@ -39,6 +39,11 @@ file key   ─► file metadata + every content chunk
   transaction. The file keeps its id and key (so shares and links still work); each version's chunks are
   bound to a random version id stored inside the encrypted metadata, so chunks from different versions
   can't be mixed. The previous version's chunks are deleted about 10 minutes later.
+- **Moving between drives**: moving an item into a folder owned by someone else (or out of one into
+  your drive) re-encrypts only that item's key under the destination folder's key, hands ownership and
+  storage use to the destination owner, and deletes the item's own shares and links, so nobody keeps
+  access through the previous owner's choices. Taking something out of a shared folder requires Write
+  and Delete permission there; the item at the top of a share can't be taken out by its recipients.
 - **Zip, unzip, copy**: done entirely in the browser — files are decrypted locally, processed, and
   encrypted again before upload. Extraction ignores `..` and absolute paths, and stops if an archive
   expands beyond your remaining space.

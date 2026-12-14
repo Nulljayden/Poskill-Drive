@@ -269,8 +269,15 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
     reload();
   }
 
+  // Where the folder picker opens: here, if you can add to this folder; otherwise your drive.
+  function pickerStart() {
+    if (sharedList || !canWrite) return { owner: null, trail: [] };
+    const trail = crumbs.map((c) => ({ id: c.id === "shared" ? "shared" : c.id, name: c.name }));
+    return { owner: shareOwner ?? null, trail };
+  }
+
   async function copyTo(sel: Item[], dest?: { id: string | null; names: string[] }) {
-    dest ??= await pickFolder(ctx, `Copy ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Copy here", shareRoot, new Set(sel.map((s) => s.id)));
+    dest ??= await pickFolder(ctx, `Copy ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Copy here", new Set(sel.map((s) => s.id)), pickerStart());
     if (!dest) return;
     const job = task(sel.length === 1 ? sel[0].meta.name : `${sel.length} items`, "Copying…");
     try {
@@ -282,9 +289,16 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
   }
 
   async function moveTo(sel: Item[]) {
-    const dest = await pickFolder(ctx, `Move ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Move here", shareRoot, new Set(sel.map((s) => s.id)), true);
+    const dest = await pickFolder(ctx, `Move ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Move here", new Set(sel.map((s) => s.id)), pickerStart());
     if (!dest) return;
     if (dest.id === parentId) return toast("They're already in that folder.");
+    const from = shareOwner ?? null;
+    if (dest.owner !== from) {
+      const msg = dest.owner
+        ? `This folder belongs to ${dest.owner}. Moving ${sel.length === 1 ? "it" : "these"} there makes ${dest.owner} the owner: ${sel.length === 1 ? "it" : "they"} will use their storage, and anyone they share the folder with can see ${sel.length === 1 ? "it" : "them"}. Shares and links you made on ${sel.length === 1 ? "it" : "these items"} are removed.`
+        : `${sel.length === 1 ? "It" : "They"} will be yours: ${sel.length === 1 ? "it" : "they"} will use your storage and will no longer be in ${from}'s shared folder. Shares and links on ${sel.length === 1 ? "it" : "these items"} are removed.`;
+      if (!(await confirmDialog(dest.owner ? `Move into ${dest.owner}'s folder?` : "Move into your drive?", msg, "Move"))) return;
+    }
     let failed = 0;
     for (const it of sel) await ctx.drive.move(it, dest.id).catch((e) => { failed++; toast(`${it.meta.name}: ${e.message}`, "error"); });
     if (sel.length - failed) toast(`Moved ${sel.length - failed} item${sel.length - failed === 1 ? "" : "s"}`);
@@ -382,30 +396,51 @@ function preview(ctx: Ctx, it: Item) {
 }
 
 // ---------- choosing a folder (copy / move) ----------
-/** Lets the user browse to a folder they can write to. `shareRoot`: when working inside someone else's share,
- *  that share is offered too. `onlyShare`: moving can only happen inside the same owner's drive. */
-function pickFolder(ctx: Ctx, title: string, actionLabel: string, shareRoot: { id: string; name: string } | null, exclude: Set<string>, onlyShare = false): Promise<{ id: string | null; names: string[] } | undefined> {
+interface Dest { id: string | null; names: string[]; owner: string | null } // owner: null = you, else the share owner's email
+type Place = { id: string | null; name: string };
+
+/** Lets the user browse to a folder they can write to: in their own drive, or in a folder shared with them. */
+function pickFolder(ctx: Ctx, title: string, actionLabel: string, exclude: Set<string>, start: { owner: string | null; trail: Place[] }): Promise<Dest | undefined> {
   return new Promise((resolve) => {
     const body = h("div", null);
-    let result: { id: string | null; names: string[] } | undefined;
+    let result: Dest | undefined;
     const close = modal(title, body, { onClose: () => resolve(result) });
-    const roots: { id: string | null; name: string }[] = onlyShare && shareRoot ? [shareRoot] : [{ id: null, name: "My Drive" }, ...(shareRoot ? [shareRoot] : [])];
-    const show = async (folderId: string | null, trail: { id: string | null; name: string }[]): Promise<void> => {
+    const SHARED: Place = { id: "shared", name: "Shared with me" };
+    const MINE: Place = { id: null, name: "My Drive" };
+
+    const show = async (owner: string | null, trail: Place[]): Promise<void> => {
+      const here = trail[trail.length - 1];
+      const atSharedList = here.id === "shared";
       clear(body).append(h("div", { class: "empty" }, "Decrypting…"));
-      let all: Item[];
-      try { all = await ctx.drive.list(folderId); } catch (e: any) { clear(body).append(h("div", { class: "alert error" }, e.message)); return; }
-      const folders = all.filter((f) => f.type === "folder" && !exclude.has(f.id) && !f.broken);
+      let all: Item[] = [];
+      let entries: { item: Item; owner: string | null; label?: string }[];
+      try {
+        if (atSharedList) {
+          // Folders shared with you that you're allowed to add to.
+          const { items } = await ctx.drive.incoming();
+          entries = items.filter((i) => i.type === "folder" && !i.broken && i.perms & P_WRITE && !exclude.has(i.id))
+            .map((i) => ({ item: i, owner: i.ownerEmail, label: `from ${i.ownerName || i.ownerEmail}` }));
+        } else {
+          all = await ctx.drive.list(here.id);
+          entries = all.filter((f) => f.type === "folder" && !exclude.has(f.id) && !f.broken).map((i) => ({ item: i, owner }));
+        }
+      } catch (e: any) { clear(body).append(h("div", { class: "alert error" }, e.message)); return; }
+      const tab = (p: Place) => h("button", { class: `btn small${trail[0].id === p.id ? " primary" : ""}`, onclick: () => show(null, [p]) }, p.id === "shared" ? icon("users") : icon("drive"), p.name);
       clear(body).append(h("div", null,
-        roots.length > 1 ? h("div", { class: "row gap" }, roots.map((r) => h("button", { class: `btn small${trail[0].id === r.id ? " primary" : ""}`, onclick: () => show(r.id, [r]) }, r.name))) : null,
-        h("div", { class: "crumbs small" }, trail.map((t, i) => [i ? " / " : "", h("button", { class: "link-btn", onclick: () => show(t.id, trail.slice(0, i + 1)) }, t.name)])),
-        h("ul", { class: "files compact" }, folders.length ? folders.map((f) => h("li", { class: "file" },
-          h("button", { class: "file-main", onclick: () => show(f.id, [...trail, { id: f.id, name: f.meta.name }]) }, icon("folder", "icon file-icon folder"), h("span", { class: "file-name" }, f.meta.name)))) : h("li", { class: "muted pad" }, "No folders here")),
+        h("div", { class: "row gap" }, tab(MINE), tab(SHARED)),
+        h("div", { class: "crumbs small" }, trail.map((t, i) => [i ? " / " : "", h("button", { class: "link-btn", onclick: () => show(i === 0 ? null : owner, trail.slice(0, i + 1)) }, t.name)])),
+        h("ul", { class: "files compact" }, entries.length ? entries.map((e) => h("li", { class: "file" },
+          h("button", { class: "file-main", onclick: () => show(e.owner, [...trail, { id: e.item.id, name: e.item.meta.name }]) },
+            icon("folder", "icon file-icon folder"),
+            h("span", { class: "file-text" }, h("span", { class: "file-name" }, e.item.meta.name), e.label ? h("span", { class: "file-sub" }, e.label) : null))))
+          : h("li", { class: "muted pad" }, atSharedList ? "No shared folders you can add to. You need Write permission on a shared folder." : "No folders here")),
+        owner && !atSharedList ? h("p", { class: "hint" }, `This folder belongs to ${owner}.`) : null,
         h("div", { class: "actions" },
           h("button", { class: "btn", onclick: () => close() }, "Cancel"),
-          h("button", { class: "btn primary", onclick: () => { result = { id: folderId, names: all.map((x) => x.meta.name) }; close(); } }, actionLabel)),
+          h("button", { class: "btn primary", disabled: atSharedList, onclick: () => { result = { id: here.id, names: all.map((x) => x.meta.name), owner }; close(); } }, actionLabel)),
       ));
     };
-    show(roots[0].id, [roots[0]]);
+    show(start.owner, start.trail.length ? start.trail : [MINE]);
   });
 }
 

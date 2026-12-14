@@ -392,14 +392,12 @@ await action(alice.page, "b.txt", "Make a copy");
 await alice.page.waitForSelector('.files .file-name:text-is("b (2).txt")', { timeout: 60000 });
 await alice.page.check('.file:has(.file-name:text-is("a.bin")) input.select');
 await alice.page.click('.selbar button:has-text("Copy to")');
-await alice.page.click('.dialog .file-name:text-is("Workbench")');
 await alice.page.click('.dialog .file-name:text-is("proj")');
 await alice.page.click('.dialog button:text-is("Copy here")');
 await alice.page.waitForSelector('.uploads :text("Copied (1 file)")', { timeout: 60000 });
 await alice.page.check('.file:has(.file-name:text-is("todo.md")) input.select');
 await alice.page.check('.file:has(.file-name:text-is("b (2).txt")) input.select');
 await alice.page.click('.selbar button:has-text("Move to")');
-await alice.page.click('.dialog .file-name:text-is("Workbench")');
 await alice.page.click('.dialog .file-name:text-is("code")');
 await alice.page.click('.dialog button:text-is("Move here")');
 await alice.page.waitForSelector('.toast:has-text("Moved 2 items")');
@@ -420,6 +418,65 @@ await openFolder(alice.page, "code");
 await alice.page.waitForSelector('.files .file-name:text-is("b (2).txt")');
 console.log("✓ copy, make a copy, move several, delete several, and filter all work");
 await alice.page.click('.crumb:text-is("My Drive")');
+
+// ---------- Moving and copying between your drive and shared folders ----------
+const usedOf = (page) => page.evaluate(async () => (await (await fetch("/api/me")).json()).usedBytes);
+await carol.page.click(".nav-item:has-text(\"My Drive\")");
+await carol.page.waitForSelector('.crumb.current:text-is("My Drive")');
+await upload(carol.page, "carol-own.txt", Buffer.from("carol's own notes\n"), "text/plain");
+const carolBefore = await usedOf(carol.page), aliceBefore = await usedOf(alice.page);
+await action(carol.page, "carol-own.txt", "Move to");
+await carol.page.click('.dialog button:has-text("Shared with me")');
+await carol.page.click('.dialog .file-name:text-is("Secret Plans")');
+await carol.page.click('.dialog button:text-is("Move here")');
+await carol.page.waitForSelector("text=Move into adminalice@example.com's folder?");
+await shot(carol.page, "12-move-to-share.png");
+await carol.page.click('.dialog button:text-is("Move")');
+await carol.page.waitForSelector('.toast:has-text("Moved 1 item")');
+await carol.page.waitForSelector('.files .file-name:text-is("carol-own.txt")', { state: "detached" });
+await crumb(alice.page, "My Drive");
+await openFolder(alice.page, "Secret Plans");
+const movedIn = await downloadVia(alice.page, () => action(alice.page, "carol-own.txt", "Download"));
+assert.equal(movedIn.toString(), "carol's own notes\n");
+assert.ok((await usedOf(carol.page)) < carolBefore, "storage moves away from carol");
+assert.ok((await usedOf(alice.page)) > aliceBefore, "…and onto the folder owner");
+console.log("✓ moved a file from my drive into a folder shared with me (it now uses the owner's storage)");
+
+await carol.page.click(".nav-item:has-text(\"Shared\")");
+await carol.page.waitForSelector('.crumb.current:text-is("Shared with me")');
+await openFolder(carol.page, "Secret Plans");
+await action(carol.page, "carol-own.txt", "Move to");
+await carol.page.click('.dialog button:has-text("My Drive")');
+await carol.page.click('.dialog button:text-is("Move here")');
+await carol.page.waitForSelector("text=Move into your drive?");
+await carol.page.click('.dialog button:text-is("Move")');
+await carol.page.waitForSelector('.toast:has-text("Moved 1 item")');
+await carol.page.click(".nav-item:has-text(\"My Drive\")");
+await carol.page.waitForSelector('.files .file-name:text-is("carol-own.txt")');
+assert.equal(await usedOf(carol.page), carolBefore);
+console.log("✓ moved it back from the shared folder into my drive");
+
+await action(carol.page, "carol-own.txt", "Copy to");
+await carol.page.click('.dialog button:has-text("Shared with me")');
+await carol.page.click('.dialog .file-name:text-is("Secret Plans")');
+await carol.page.click('.dialog button:text-is("Copy here")');
+await carol.page.waitForSelector('.uploads :text("Copied (1 file)")', { timeout: 60000 });
+await crumb(alice.page, "My Drive");
+await openFolder(alice.page, "Secret Plans");
+await alice.page.waitForSelector('.files .file-name:text-is("carol-own.txt")');
+console.log("✓ copied a file from my drive into a shared folder");
+
+// Bob has Write but not Delete on Secret Plans: he may not take things out of it.
+await bob.page.click(".nav-item:has-text(\"Shared\")");
+await bob.page.waitForSelector('.crumb.current:text-is("Shared with me")');
+await openFolder(bob.page, "Secret Plans");
+await action(bob.page, "carol-own.txt", "Move to");
+await bob.page.click('.dialog button:has-text("My Drive")');
+await bob.page.click('.dialog button:text-is("Move here")');
+await bob.page.click('.dialog button:text-is("Move")');
+await bob.page.waitForSelector('.toast:has-text("needs Write and Delete permission")');
+console.log("✓ someone without Delete permission can't move things out of a shared folder");
+await crumb(alice.page, "My Drive");
 
 // ---------- Group share through the SSO directory (mock Authentik) ----------
 const http = await import("node:http");
@@ -523,6 +580,7 @@ console.log("✓ reload requires the passphrase again; wrong one rejected");
 await newFolder(alice.page, "Archive");
 await alice.page.click('.file-name:text-is("Secret Plans")');
 await action(alice.page, "notes-topsecret.txt", "Move");
+await alice.page.click('.dialog .crumbs button:text-is("My Drive")');
 await alice.page.click('.dialog .file-name:text-is("Archive")');
 await alice.page.click('.dialog button:text-is("Move here")');
 await alice.page.waitForSelector(".toast:has-text('Moved')");
