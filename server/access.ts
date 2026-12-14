@@ -19,6 +19,7 @@ export interface NodeRow {
   created_at: number;
   updated_at: number;
   created_by: string | null;
+  blob_rev: string | null;
 }
 
 const ANCESTORS = `

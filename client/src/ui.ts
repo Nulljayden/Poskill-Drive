@@ -48,6 +48,10 @@ const ICONS: Record<string, string> = {
   download: "M12 4v12M7 11l5 5 5-5M4 20h16",
   logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
   drive: "M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4",
+  archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+  copy: "M8 8h12v12H8zM16 8V4H4v12h4",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-5M12 8h.01",
 };
 
 export function icon(name: keyof typeof ICONS | string, cls = "icon"): SVGSVGElement {

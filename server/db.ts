@@ -186,6 +186,24 @@ const migrations: string[] = [
   ALTER TABLE nodes ADD COLUMN created_by TEXT;  -- who uploaded/created it (may be a collaborator)
   ALTER TABLE links ADD COLUMN created_by TEXT;
   `,
+  // v3: editing files in place. New contents are uploaded as a "revision" next to the current one and
+  // swapped in at the end, so readers never see a half-written file. Old chunk folders are removed a bit later.
+  `
+  ALTER TABLE nodes ADD COLUMN blob_rev TEXT;   -- which chunk folder holds the current contents (NULL = original)
+  CREATE TABLE revisions (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL,              -- no foreign key: retired rows must outlive a deleted node until cleaned up
+    created_by TEXT,
+    status TEXT NOT NULL,               -- 'uploading' or 'retired' (old contents waiting to be deleted)
+    size_bytes INTEGER NOT NULL,
+    chunk_count INTEGER NOT NULL,
+    enc_meta TEXT NOT NULL DEFAULT '',
+    old_rev TEXT,                       -- for 'retired': the chunk folder to delete (NULL = original)
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX revisions_node ON revisions(node_id);
+  `,
 ];
 
 db.exec("CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)");

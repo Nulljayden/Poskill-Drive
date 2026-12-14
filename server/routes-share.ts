@@ -313,7 +313,7 @@ export function shareRoutes(app: FastifyInstance) {
       if (!r.changes) throw httpError(410, "This link has reached its download limit.");
     }
     reply.header("Content-Type", "application/octet-stream").header("Cache-Control", "no-store");
-    return reply.send(await getChunk(node.id, idx));
+    return reply.send(await getChunk(node.id, idx, node.blob_rev));
   });
 }
 

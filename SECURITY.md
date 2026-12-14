@@ -35,6 +35,13 @@ file key   ─► file metadata + every content chunk
   (Read / Write / Delete / Admin), which the server enforces on every request; nobody can grant more
   than they hold. Files a collaborator adds are encrypted under the shared folder's key and belong
   to (and count against) the folder's owner.
+- **Editing**: saving a file uploads the new contents next to the old ones and swaps them in one database
+  transaction. The file keeps its id and key (so shares and links still work); each version's chunks are
+  bound to a random version id stored inside the encrypted metadata, so chunks from different versions
+  can't be mixed. The previous version's chunks are deleted about 10 minutes later.
+- **Zip, unzip, copy**: done entirely in the browser — files are decrypted locally, processed, and
+  encrypted again before upload. Extraction ignores `..` and absolute paths, and stops if an archive
+  expands beyond your remaining space.
 - **Waiting shares**: sharing with someone who hasn't set up their account stores only their email and
   the permissions. No key exists for them yet. When they have a public key, the browser of the owner
   (or of someone with Admin on the item) encrypts the key to them automatically — after checking the
@@ -100,7 +107,9 @@ file key   ─► file metadata + every content chunk
    and browsers with access will then encrypt the key to that person. Direct shares to people who've
    already set up their account don't have this weakness (you see and can verify their security code
    before sharing). For the most sensitive data, share with individuals and compare security codes.
-8. **Write permission is trusted.** Someone with Write can add, rename and move things inside
+8. **Rollback**: a malicious server could serve an *older* complete version of an edited file (old
+   metadata together with its old chunks). It can't mix versions or forge content.
+9. **Write permission is trusted.** Someone with Write can add, rename and move things inside
    the shared folder, and Delete can remove them. Only grant those to people you'd trust with the files.
 
 ## Reporting a vulnerability

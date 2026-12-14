@@ -85,8 +85,11 @@ export async function openMeta<T = any>(key: SymKey, nodeId: string, enc: string
 
 export const chunkCountFor = (size: number) => Math.max(1, Math.ceil(size / CHUNK_SIZE));
 export const cipherSizeFor = (size: number) => size + chunkCountFor(size) * CHUNK_OVERHEAD;
-export const encryptChunk = (k: SymKey, nodeId: string, i: number, count: number, plain: Uint8Array) => seal(k.key, plain, `chunk:${nodeId}:${i}:${count}`);
-export const decryptChunk = (k: SymKey, nodeId: string, i: number, count: number, sealed: Uint8Array) => open(k.key, sealed, `chunk:${nodeId}:${i}:${count}`);
+// After an edit, chunks are also bound to a random revision id stored in the (encrypted) metadata,
+// so chunks from an older version can't be mixed into a newer one.
+const chunkAad = (nodeId: string, i: number, count: number, rev?: string) => (rev ? `chunk:${nodeId}:${rev}:${i}:${count}` : `chunk:${nodeId}:${i}:${count}`);
+export const encryptChunk = (k: SymKey, nodeId: string, i: number, count: number, plain: Uint8Array, rev?: string) => seal(k.key, plain, chunkAad(nodeId, i, count, rev));
+export const decryptChunk = (k: SymKey, nodeId: string, i: number, count: number, sealed: Uint8Array, rev?: string) => open(k.key, sealed, chunkAad(nodeId, i, count, rev));
 
 // ---------- passphrase ----------
 export interface KdfParams { alg: "argon2id"; salt: string; m: number; t: number; p: number }

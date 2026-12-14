@@ -7,6 +7,8 @@ steals the disks or the database see only random bytes.
 - **Sign in with SSO** (any OpenID Connect provider: Authentik, Keycloak, Authelia, Google, Microsoft Entra, Okta…)
 - **End-to-end encrypted** files and folders, with a per-user vault passphrase + recovery key
 - **Share** with other users (encrypted to their key) or with a **link** (optional password, expiry, download limit)
+- **Everyday tools in the browser**: edit text files, zip / unzip (.zip, .tar, .tar.gz, .gz), download folders as zip,
+  upload whole folders, copy, move and delete many items at once, filter and sort
 - **Admin limits**: total storage cap, default per-user quota, per-user overrides, max file size, allowed email domains, sign-up on/off
 - **Admins cannot see anyone's files** — there is no admin feature that can, by design
 - **Phone app**: installs to the home screen on iOS and Android (Progressive Web App), works on desktop browsers too
@@ -133,6 +135,23 @@ It then opens full-screen with its own icon like a normal app.
 
 Admins can also disable users (signs them out everywhere), make/remove admins, delete a user and all
 their data, and read the audit log (sign-ins, shares, admin actions — never file names).
+
+### Working with files
+Everything below happens on your device, so it works the same with end-to-end encryption:
+
+| What | How |
+|---|---|
+| **Edit a text file** | Click it (or **⋮ → Edit**). Notes, Markdown, CSV, JSON, YAML, configs, code… up to 20 MB. **Ctrl/⌘+S** saves. If someone else saved the file while you were editing, you're asked whether to overwrite or save your version as a copy. Shares and links keep pointing at the file. |
+| **New text file** | **New → Text file** |
+| **Zip** | Select items (checkboxes) → **Compress**, or **⋮ → Compress to zip**. Up to 4 GB per zip. |
+| **Unzip** | **⋮ → Extract here** on a `.zip`, `.tar`, `.tar.gz`/`.tgz` or `.gz`. It's unpacked into a new folder next to it. |
+| **Download several / a folder** | Select → **Download**, or **⋮ → Download as zip** on a folder |
+| **Upload a folder** | **New → Upload a folder**, or drag a folder onto the page (desktop) |
+| **Copy / move / delete many** | Select → **Copy to…**, **Move to…**, **Delete**. **⋮ → Make a copy** duplicates in place. From *Shared with me*, **Save a copy to…** puts a copy in your own drive. |
+| **Find something in a folder** | **Filter this folder** box, and sort by name, newest or largest |
+
+Large zips and archives are processed in your browser's memory; on phones keep them to a few hundred MB.
+Copying re-encrypts the file with a new key (the server can't copy encrypted files for you).
 
 ### Sharing with people and groups
 Open a file or folder's **⋮ → Share**, type part of someone's **name** (or email) and pick them.

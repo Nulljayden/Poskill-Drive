@@ -16,12 +16,15 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 const PASS = "correct horse battery staple";
 
 const browser = await chromium.launch();
+process.on("unhandledRejection", async (e) => { console.error(e); for (const c of browser.contexts()) for (const p of c.pages()) { try { console.error("--- page text:", (await p.textContent("body")).slice(0, 1500)); } catch {} } console.error("errors:", errors); process.exit(1); });
+process.on("uncaughtException", async (e) => { console.error(e); for (const c of browser.contexts()) for (const p of c.pages()) { try { console.error("--- page:", p.url(), (await p.textContent("body")).slice(0, 1500)); } catch {} } console.error("errors:", errors); process.exit(1); });
 const errors = [];
 async function newUser(name, opts = {}) {
   const ctx = await browser.newContext({ acceptDownloads: true, ...opts });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(`${name}: ${e.message}`));
-  page.on("console", (m) => { if (m.type() === "error" && !/40[134]|410|413/.test(m.text())) errors.push(`${name}: ${m.text()}`); });
+  if (process.env.DEBUG) page.on("console", (m) => console.error(`[${name}] ${m.text()}`));
+  page.on("console", (m) => { if (m.type() === "error" && !/40[1349]|410|413/.test(m.text())) errors.push(`${name}: ${m.text()}`); });
   return { ctx, page };
 }
 const shot = async (page, file) => SHOTS && page.screenshot({ path: join(SHOTS, file) });
@@ -57,11 +60,39 @@ async function setup(page) {
 }
 
 async function upload(page, name, buffer, mimeType = "application/octet-stream") {
-  await page.locator("input[type=file]").setInputFiles({ name, mimeType, buffer });
-  await page.waitForSelector(`.file-name:text-is("${name}")`, { timeout: 60000 });
+  page.__lastUpload = name;
+  await page.locator("input.upload-files").setInputFiles({ name, mimeType, buffer });
+  await page.waitForSelector(`.files .file-name:text-is("${name}")`, { timeout: 60000 });
+}
+
+async function newFolder(page, name) {
+  await page.click('.toolbar button:has-text("New"), .empty-big button:has-text("New")');
+  await page.click('.sheet-btn:has-text("Folder")');
+  await page.fill(".dialog input", name);
+  await page.click(".dialog button[type=submit]");
+  await page.waitForSelector(`.files .file-name:text-is("${name}")`);
+}
+
+async function openFolder(page, name) {
+  await page.click(`.files .file-name:text-is("${name}")`);
+  await page.waitForSelector(`.crumb.current:text-is("${name}")`);
+  await page.waitForSelector(".files, .empty-big");
+}
+async function crumb(page, name) {
+  await page.click(`.crumb:text-is("${name}")`);
+  await page.waitForSelector(`.crumb.current:text-is("${name}")`);
+  await page.waitForSelector(".files, .empty-big");
+}
+
+async function editorSave(page) {
+  await page.keyboard.press("Control+s");
+  await page.waitForSelector('.toast:text-is("Saved")');
+  await page.waitForSelector('.toast:text-is("Saved")', { state: "detached", timeout: 10000 }).catch(() => {});
 }
 
 async function action(page, name, label) {
+  const closeActivity = page.locator('[aria-label="Close activity"]');
+  if (await closeActivity.count()) await closeActivity.click();
   await page.click(`[aria-label="Actions for ${name}"]`);
   await page.click(`.sheet-btn:has-text("${label}")`);
 }
@@ -113,9 +144,7 @@ console.log("✓ admin account created, defaults chosen");
 assert.match(aliceRecovery, /^[A-Z2-9]{4}(-[A-Z2-9]{1,4})+$/);
 console.log("✓ alice created vault");
 
-await alice.page.click("text=New folder");
-await alice.page.fill(".dialog input", "Secret Plans");
-await alice.page.click(".dialog button[type=submit]");
+await newFolder(alice.page, "Secret Plans");
 await alice.page.click('.file-name:text-is("Secret Plans")');
 await alice.page.waitForSelector('.crumb.current:text-is("Secret Plans")');
 const big = randomBytes(9 * 1024 * 1024 + 123); // 3 chunks
@@ -128,12 +157,12 @@ const got = await downloadVia(alice.page, () => action(alice.page, "blueprint-co
 assert.equal(sha(got), sha(big), "downloaded file must match");
 console.log("✓ alice download matches original (9 MB, 3 encrypted chunks)");
 
-await alice.page.click('.file-name:text-is("notes-topsecret.txt")');
-await alice.page.waitForSelector(".text-preview");
-assert.match(await alice.page.textContent(".text-preview"), /<script>alert\(1\)<\/script>/); // shown as text, not executed
-await shot(alice.page, "03-preview.png");
-await alice.page.keyboard.press("Escape");
-console.log("✓ text preview renders safely");
+await alice.page.click('.file-name:text-is("notes-topsecret.txt")'); // text files open in the editor
+await alice.page.waitForSelector(".editor-text");
+assert.match(await alice.page.inputValue(".editor-text"), /<script>alert\(1\)<\/script>/); // shown as text, not executed
+await shot(alice.page, "03-editor.png");
+await alice.page.click('[aria-label="Close editor"]');
+console.log("✓ text file opens safely in the editor");
 
 const folderUrl = alice.page.url();
 const folderId = folderUrl.split("#/f/")[1];
@@ -249,6 +278,149 @@ await bob.page.click('.file-name:text-is("Secret Plans")');
 await bob.page.waitForSelector('button:has-text("Upload")');
 console.log("✓ changing bob's permission to Write lets him upload");
 
+// ---------- Editing in the browser ----------
+await alice.page.click('.file-name:text-is("Secret Plans")');
+await action(alice.page, "notes-topsecret.txt", "Edit");
+await alice.page.waitForSelector(".editor-text");
+await alice.page.fill(".editor-text", "launch codes: 9999\nedited in the browser\n");
+assert.equal(await alice.page.textContent(".editor-status"), "Unsaved changes");
+await editorSave(alice.page);
+await alice.page.click('[aria-label="Close editor"]');
+await bob.page.reload(); // bob re-unlocks and opens the shared copy
+await bob.page.waitForSelector("text=Unlock your drive");
+await bob.page.fill("input[type=password]", PASS);
+await bob.page.click("button[type=submit]");
+await bob.page.waitForSelector('.file-name:text-is("blueprint-confidential.bin")');
+const bobSees = await downloadVia(bob.page, () => action(bob.page, "notes-topsecret.txt", "Download"));
+assert.equal(bobSees.toString(), "launch codes: 9999\nedited in the browser\n");
+console.log("✓ edited a text file in the browser; the person it's shared with gets the new version");
+
+// Both open it; alice saves first, bob's save is stopped and he chooses to overwrite.
+await action(bob.page, "notes-topsecret.txt", "Edit");
+await bob.page.waitForSelector(".editor-text");
+await action(alice.page, "notes-topsecret.txt", "Edit");
+await alice.page.waitForSelector(".editor-text");
+await alice.page.fill(".editor-text", "launch codes: alice\n");
+await editorSave(alice.page);
+await alice.page.click('[aria-label="Close editor"]');
+await bob.page.fill(".editor-text", "launch codes: bob\n");
+await bob.page.keyboard.press("Control+s");
+await bob.page.waitForSelector("text=Someone else changed this file");
+await shot(bob.page, "09-conflict.png");
+await bob.page.click('.dialog button:has-text("Overwrite theirs")');
+await bob.page.waitForSelector('.toast:text-is("Saved")');
+await bob.page.click('[aria-label="Close editor"]');
+const afterConflict = await downloadVia(alice.page, () => action(alice.page, "notes-topsecret.txt", "Download"));
+assert.equal(afterConflict.toString(), "launch codes: bob\n");
+console.log("✓ editing conflict detected; overwrite works");
+
+// ---------- Everyday file tools ----------
+await crumb(alice.page, "My Drive");
+await newFolder(alice.page, "Workbench");
+await openFolder(alice.page, "Workbench");
+const fa = randomBytes(300 * 1024), fb = Buffer.from("hello ".repeat(20000));
+await upload(alice.page, "a.bin", fa);
+await upload(alice.page, "b.txt", fb, "text/plain");
+await alice.page.click('.toolbar button:has-text("New")');
+await alice.page.click('.sheet-btn:has-text("Text file")');
+await alice.page.fill(".dialog input", "todo.md");
+await alice.page.click(".dialog button[type=submit]");
+await alice.page.waitForSelector(".editor-text");
+await alice.page.fill(".editor-text", "- [ ] buy milk\n");
+await editorSave(alice.page);
+await shot(alice.page, "10-editor.png");
+await alice.page.click('[aria-label="Close editor"]');
+await alice.page.waitForSelector('.files .file-name:text-is("todo.md")');
+console.log("✓ created a new text file and wrote in it");
+
+const { unzipSync } = require("fflate");
+await alice.page.check(".select-all input");
+await alice.page.waitForSelector('.selbar :text("3 selected")');
+await shot(alice.page, "11-selection.png");
+await alice.page.click('.selbar button:has-text("Compress")');
+await alice.page.fill(".dialog input", "bundle.zip");
+await alice.page.click(".dialog button[type=submit]");
+await alice.page.waitForSelector('.files .file-name:text-is("bundle.zip")', { timeout: 60000 });
+const zipBuf = await downloadVia(alice.page, () => action(alice.page, "bundle.zip", "Download"));
+const z = unzipSync(new Uint8Array(zipBuf));
+assert.equal(sha(z["a.bin"]), sha(fa));
+assert.equal(Buffer.from(z["b.txt"]).toString(), fb.toString());
+assert.equal(Buffer.from(z["todo.md"]).toString(), "- [ ] buy milk\n");
+console.log("✓ compressed selected files into a zip that opens with standard tools");
+
+await action(alice.page, "bundle.zip", "Extract here");
+await alice.page.waitForSelector('.files .file-name:text-is("bundle")', { timeout: 60000 });
+await openFolder(alice.page, "bundle");
+await alice.page.waitForSelector('.files .file-name:text-is("todo.md")');
+const fromZip = await downloadVia(alice.page, () => action(alice.page, "a.bin", "Download"));
+assert.equal(sha(fromZip), sha(fa));
+console.log("✓ extracted the zip into a folder");
+
+// A .tar.gz made by the standard tar tool, and a whole folder uploaded at once.
+const { execSync } = await import("node:child_process");
+const { mkdtempSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const tdir = mkdtempSync(join(tmpdir(), "poskill-e2e-"));
+mkdirSync(join(tdir, "proj", "src", "deep"), { recursive: true });
+writeFileSync(join(tdir, "proj", "src", "main.py"), "print('hi')\n");
+writeFileSync(join(tdir, "proj", "src", "deep", "x.json"), '{"ok": true}\n');
+writeFileSync(join(tdir, "proj", "README.md"), "# Project\n");
+execSync("tar czf code.tar.gz proj", { cwd: tdir });
+await crumb(alice.page, "Workbench");
+await upload(alice.page, "code.tar.gz", readFileSync(join(tdir, "code.tar.gz")), "application/gzip");
+await action(alice.page, "code.tar.gz", "Extract here");
+await alice.page.waitForSelector('.files .file-name:text-is("code")', { timeout: 60000 });
+await openFolder(alice.page, "code");
+await openFolder(alice.page, "proj");
+await openFolder(alice.page, "src");
+const mainPy = await downloadVia(alice.page, () => action(alice.page, "main.py", "Download"));
+assert.equal(mainPy.toString(), "print('hi')\n");
+console.log("✓ extracted a .tar.gz with nested folders");
+
+await crumb(alice.page, "Workbench");
+await alice.page.locator("input.upload-folder").setInputFiles(join(tdir, "proj"));
+await alice.page.waitForSelector('.files .file-name:text-is("proj")', { timeout: 60000 });
+await openFolder(alice.page, "proj");
+await openFolder(alice.page, "src");
+await alice.page.waitForSelector('.files .file-name:text-is("deep")');
+await crumb(alice.page, "Workbench");
+const projZip = unzipSync(new Uint8Array(await downloadVia(alice.page, () => action(alice.page, "proj", "Download as zip"))));
+assert.equal(Buffer.from(projZip["proj/src/deep/x.json"]).toString(), '{"ok": true}\n');
+console.log("✓ uploaded a whole folder, and downloaded a folder as a zip");
+
+await action(alice.page, "b.txt", "Make a copy");
+await alice.page.waitForSelector('.files .file-name:text-is("b (2).txt")', { timeout: 60000 });
+await alice.page.check('.file:has(.file-name:text-is("a.bin")) input.select');
+await alice.page.click('.selbar button:has-text("Copy to")');
+await alice.page.click('.dialog .file-name:text-is("Workbench")');
+await alice.page.click('.dialog .file-name:text-is("proj")');
+await alice.page.click('.dialog button:text-is("Copy here")');
+await alice.page.waitForSelector('.uploads :text("Copied (1 file)")', { timeout: 60000 });
+await alice.page.check('.file:has(.file-name:text-is("todo.md")) input.select');
+await alice.page.check('.file:has(.file-name:text-is("b (2).txt")) input.select');
+await alice.page.click('.selbar button:has-text("Move to")');
+await alice.page.click('.dialog .file-name:text-is("Workbench")');
+await alice.page.click('.dialog .file-name:text-is("code")');
+await alice.page.click('.dialog button:text-is("Move here")');
+await alice.page.waitForSelector('.toast:has-text("Moved 2 items")');
+await alice.page.waitForSelector('.files .file-name:text-is("todo.md")', { state: "detached" });
+await alice.page.check('.file:has(.file-name:text-is("a.bin")) input.select');
+await alice.page.check('.file:has(.file-name:text-is("b.txt")) input.select');
+await alice.page.click('.selbar button:has-text("Delete")');
+await alice.page.click('.dialog button:text-is("Delete")');
+await alice.page.waitForSelector('.files .file-name:text-is("b.txt")', { state: "detached" });
+await alice.page.fill(".list-head .filter", "bund");
+assert.equal(await alice.page.locator(".files .file-name").count(), 2); // bundle.zip and the bundle folder
+await alice.page.fill(".list-head .filter", "");
+await openFolder(alice.page, "proj");
+const copied = await downloadVia(alice.page, () => action(alice.page, "a.bin", "Download"));
+assert.equal(sha(copied), sha(fa));
+await crumb(alice.page, "Workbench");
+await openFolder(alice.page, "code");
+await alice.page.waitForSelector('.files .file-name:text-is("b (2).txt")');
+console.log("✓ copy, make a copy, move several, delete several, and filter all work");
+await alice.page.click('.crumb:text-is("My Drive")');
+
 // ---------- Group share through the SSO directory (mock Authentik) ----------
 const http = await import("node:http");
 const dirUsers = [{ pk: 1, name: "Bob", email: "bob@example.com" }, { pk: 2, name: "Carol", email: "carol@example.com" }, { pk: 3, name: "Dana Never", email: "dana@example.com" }];
@@ -270,9 +442,7 @@ await alice.page.click('section:has(h2:text-is("SSO directory")) button:has-text
 await alice.page.waitForSelector("text=Connected. A test search found");
 if (SHOTS) await alice.page.screenshot({ path: join(SHOTS, "07b-admin-full.png"), fullPage: true });
 await alice.page.click("text=My Drive");
-await alice.page.click("text=New folder");
-await alice.page.fill(".dialog input", "Team");
-await alice.page.click(".dialog button[type=submit]");
+await newFolder(alice.page, "Team");
 await action(alice.page, "Team", "Share");
 await alice.page.fill('.dialog input[type=search]', "dana");
 await alice.page.waitForSelector('.dialog .results :text("hasn\'t set up Poskill Drive yet")'); // found in SSO though never signed in
@@ -324,7 +494,7 @@ await alice.page.evaluate(async () => {
 });
 await bob.page.click("text=My Drive");
 await bob.page.waitForSelector("text=This folder is empty");
-await bob.page.locator("input[type=file]").setInputFiles({ name: "too-big.bin", mimeType: "application/octet-stream", buffer: randomBytes(2 * 1024 * 1024) });
+await bob.page.locator("input.upload-files").setInputFiles({ name: "too-big.bin", mimeType: "application/octet-stream", buffer: randomBytes(2 * 1024 * 1024) });
 await bob.page.waitForSelector("text=Not enough space left in your storage quota.");
 console.log("✓ per-user quota enforced");
 
@@ -350,10 +520,7 @@ await alice.page.waitForSelector('.file-name:text-is("Secret Plans")');
 console.log("✓ reload requires the passphrase again; wrong one rejected");
 
 // ---------- Move, rename, delete ----------
-await alice.page.click("text=New folder");
-await alice.page.fill(".dialog input", "Archive");
-await alice.page.click(".dialog button[type=submit]");
-await alice.page.waitForSelector('.file-name:text-is("Archive")');
+await newFolder(alice.page, "Archive");
 await alice.page.click('.file-name:text-is("Secret Plans")');
 await action(alice.page, "notes-topsecret.txt", "Move");
 await alice.page.click('.dialog .file-name:text-is("Archive")');
@@ -362,9 +529,9 @@ await alice.page.waitForSelector(".toast:has-text('Moved')");
 await alice.page.goto(BASE + "/#/");
 await alice.page.click('.file-name:text-is("Archive")');
 await alice.page.click('.file-name:text-is("notes-topsecret.txt")');
-await alice.page.waitForSelector(".text-preview");
-assert.match(await alice.page.textContent(".text-preview"), /launch codes/);
-await alice.page.keyboard.press("Escape");
+await alice.page.waitForSelector(".editor-text");
+assert.match(await alice.page.inputValue(".editor-text"), /launch codes/);
+await alice.page.click('[aria-label="Close editor"]');
 console.log("✓ moved file is still readable in its new folder (key re-encrypted)");
 
 await action(alice.page, "notes-topsecret.txt", "Rename");

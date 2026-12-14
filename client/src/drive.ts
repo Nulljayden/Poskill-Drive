@@ -1,7 +1,7 @@
 import { api, type ApiNode } from "./api";
 import * as c from "./crypto";
 
-export interface Meta { name: string; mime?: string; size?: number; mtime?: number }
+export interface Meta { name: string; mime?: string; size?: number; mtime?: number; rev?: string }
 export interface Item extends ApiNode { meta: Meta; key: c.SymKey; broken?: boolean }
 export interface SharedItem extends Item { shareId: string; ownerEmail: string; ownerName: string; sharedAt: number; perms: number }
 
@@ -65,6 +65,17 @@ export class Drive {
     return { key, crumbs, owner: path.owner, shareOwner: path.share?.ownerEmail, perms: path.perms, parentPerms: path.parentPerms };
   }
 
+  /** Re-reads a file's current size/version (it may have been edited since the list was loaded). */
+  async refresh(item: Item): Promise<Item> {
+    if (item.type !== "file" || item.broken) return item;
+    const path = await api.get<{ nodes: ApiNode[] }>(`/api/nodes/${item.id}/path`);
+    const n = path.nodes[path.nodes.length - 1];
+    if (n.id !== item.id || n.updatedAt === item.updatedAt) return item;
+    const meta = await c.openMeta<Meta>(item.key, n.id, n.encMeta);
+    Object.assign(item, { ...n, key: item.key, meta });
+    return item;
+  }
+
   async list(folderId: string | null): Promise<Item[]> {
     const parentKey = folderId ? this.keys.get(folderId) ?? (await this.keyFor(folderId)).key : this.vault.master;
     const { items } = await api.get<{ items: ApiNode[] }>(`/api/nodes?parent=${folderId ?? "root"}`);
@@ -103,7 +114,7 @@ export class Drive {
     return id;
   }
 
-  async upload(parentId: string | null, file: File, onProgress: (done: number, total: number) => void, signal?: AbortSignal) {
+  async upload(parentId: string | null, file: File, onProgress: (done: number, total: number) => void = () => {}, signal?: AbortSignal) {
     const id = crypto.randomUUID();
     const key = await c.newSymKey();
     const count = c.chunkCountFor(file.size);
@@ -139,6 +150,32 @@ export class Drive {
 
   remove(item: Item) {
     return api.del(`/api/nodes/${item.id}`);
+  }
+
+  /** Replaces a file's contents (same id and key, so shares and links keep working).
+   *  `baseUpdatedAt` makes the save fail with 409 if someone else changed the file meanwhile. */
+  async replaceContents(item: Item, data: Blob, baseUpdatedAt?: number, onProgress?: (done: number, total: number) => void) {
+    const rev = crypto.randomUUID();
+    const size = data.size;
+    const count = c.chunkCountFor(size);
+    const meta: Meta = { ...item.meta, size, mtime: Date.now(), rev };
+    await api.post(`/api/files/${item.id}/revisions`, { id: rev, chunkCount: count, size: c.cipherSizeFor(size), encMeta: await c.sealMeta(item.key, item.id, meta) });
+    try {
+      for (let i = 0; i < count; i++) {
+        const plain = new Uint8Array(await data.slice(i * c.CHUNK_SIZE, (i + 1) * c.CHUNK_SIZE).arrayBuffer());
+        const sealed = await c.encryptChunk(item.key, item.id, i, count, plain, rev);
+        await withRetry(() => api.put(`/api/files/${item.id}/revisions/${rev}/chunks/${i}`, sealed));
+        onProgress?.(Math.min(size, (i + 1) * c.CHUNK_SIZE), size);
+      }
+      const r = await api.post<{ updatedAt: number }>(`/api/files/${item.id}/revisions/${rev}/complete`, { baseUpdatedAt: baseUpdatedAt ?? null });
+      item.meta = meta;
+      item.size = c.cipherSizeFor(size);
+      item.chunkCount = count;
+      item.updatedAt = r.updatedAt;
+    } catch (e) {
+      await api.del(`/api/files/${item.id}/revisions/${rev}`).catch(() => {});
+      throw e;
+    }
   }
 
   // ---------- sharing ----------
@@ -190,7 +227,7 @@ export async function fetchFile(item: { id: string; chunkCount: number; key: c.S
   const parts: Uint8Array[] = [];
   for (let i = 0; i < item.chunkCount; i++) {
     const sealed = await withRetry(() => api.get<Uint8Array>(chunkUrl(i), headers));
-    parts.push(await c.decryptChunk(item.key, item.id, i, item.chunkCount, sealed));
+    parts.push(await c.decryptChunk(item.key, item.id, i, item.chunkCount, sealed, item.meta.rev));
     onProgress?.(i + 1, item.chunkCount);
   }
   const total = parts.reduce((t, p) => t + p.length, 0);
@@ -228,6 +265,19 @@ export function previewKind(meta: Meta): { kind: "image" | "video" | "audio" | "
   const mime = PREVIEW[meta.mime ?? ""] ? meta.mime! : EXT[ext];
   return mime && PREVIEW[mime] ? { kind: PREVIEW[mime], mime } : null;
 }
+/** A sensible content type from a file name (used for files created from archives). */
+export function mimeFor(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return EXT[ext] ?? MORE_TYPES[ext] ?? "application/octet-stream";
+}
+const MORE_TYPES: Record<string, string> = {
+  pdf: "application/pdf", zip: "application/zip", gz: "application/gzip", tar: "application/x-tar", html: "text/html", htm: "text/html",
+  css: "text/css", js: "text/javascript", xml: "application/xml", yaml: "application/yaml", yml: "application/yaml", svg: "image/svg+xml",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
 export function iconFor(item: { type: string; meta: Meta }) {
   if (item.type === "folder") return "folder";
   return previewKind(item.meta)?.kind ?? "file";

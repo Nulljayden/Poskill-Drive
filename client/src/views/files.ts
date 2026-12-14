@@ -1,11 +1,19 @@
 import { api, type Me } from "../api";
-import { checkKey, Drive, fetchFile, iconFor, P_ADMIN, P_ALL, P_DELETE, P_READ, P_WRITE, PERM_LABELS, permsText, previewKind, saveParts, type Item, type Person, type SharedItem } from "../drive";
+import { checkKey, Drive, fetchFile, iconFor, mimeFor, P_ADMIN, P_ALL, P_DELETE, P_READ, P_WRITE, PERM_LABELS, permsText, previewKind, saveParts, type Item, type Person, type SharedItem } from "../drive";
 import { clear, confirmDialog, formatBytes, formatDate, h, icon, modal, promptDialog, toast } from "../ui";
+import { archiveKind, copyItems, extractArchive, filesFromDrop, makeZip, uniqueName, uploadTree, type DroppedFile } from "../fileops";
+import { isEditable, openEditor } from "./editor";
+import { task } from "./progress";
 
 interface Ctx { drive: Drive; me: Me; refreshMe: () => Promise<void> }
 
 /** Renders "My Drive" (folderId null), a folder, or "Shared with me" (folderId "shared"). */
+let renderSeq = 0;
 export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | null | "shared") {
+  // If the user navigates while this is still loading, a newer render wins.
+  const mySeq = ++renderSeq;
+  const startHash = location.hash;
+  const stale = () => mySeq !== renderSeq || location.hash !== startHash;
   clear(main);
   const loading = h("div", { class: "empty" }, "Decrypting…");
   main.appendChild(loading);
@@ -34,27 +42,40 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
       crumbs = [{ id: null, name: "My Drive" }];
     }
   } catch (e: any) {
+    if (stale()) return;
     loading.textContent = e.status === 404 ? "This folder doesn't exist or you no longer have access." : `Could not open: ${e.message}`;
     return;
   }
+  if (stale()) return;
   clear(main);
-  const reload = () => filesView(main, ctx, folderId);
+  const here = location.hash;
+  const reload = () => { if (location.hash === here) filesView(main, ctx, folderId); };
   const canWrite = !sharedList && !!(perms & P_WRITE);
+  const canDelete = !sharedList && !!(perms & P_DELETE);
   const parentId = folderId === "shared" ? null : folderId;
+  const names = () => items.map((i) => i.meta.name);
   // What the user may do with one item: in "Shared with me" it's that share's permissions;
   // elsewhere, the folder's (an item can't have less than the folder it's in).
   const itemPerms = (it: Item) => (sharedList ? (it as SharedItem).perms : perms);
+  const selected = new Set<string>();
 
   // ----- toolbar -----
-  const fileInput = h("input", { type: "file", multiple: true, class: "hidden", onchange: () => { uploadFiles([...fileInput.files!]); fileInput.value = ""; } });
+  const fileInput = h("input", { type: "file", multiple: true, class: "hidden upload-files", onchange: () => { uploadFiles([...fileInput.files!].map((f) => ({ path: f.name, file: f })), []); fileInput.value = ""; } }) as HTMLInputElement;
+  const folderInput = h("input", { type: "file", multiple: true, class: "hidden upload-folder", webkitdirectory: true, onchange: () => {
+    uploadFiles([...folderInput.files!].map((f) => ({ path: (f as any).webkitRelativePath || f.name, file: f })), []); folderInput.value = "";
+  } }) as HTMLInputElement;
+  const filter = h("input", { type: "search", class: "filter", placeholder: "Filter this folder", "aria-label": "Filter by name", oninput: () => renderList() }) as HTMLInputElement;
+  const sortSel = h("select", { class: "sort", "aria-label": "Sort by", onchange: () => { localStorage.setItem("poskill:sort", sortSel.value); renderList(); } },
+    h("option", { value: "name" }, "Name"), h("option", { value: "date" }, "Newest"), h("option", { value: "size" }, "Largest")) as HTMLSelectElement;
+  sortSel.value = localStorage.getItem("poskill:sort") ?? "name";
   const toolbar = h("div", { class: "toolbar" },
     h("nav", { class: "crumbs", "aria-label": "Folder path" },
       crumbs.map((cr, i) => [i ? h("span", { class: "sep" }, "/") : null,
         i === crumbs.length - 1 ? h("span", { class: "crumb current" }, cr.name) : h("a", { class: "crumb", href: cr.id === null ? "#/" : cr.id === "shared" ? "#/shared" : `#/f/${cr.id}` }, cr.name)])),
     canWrite ? h("div", { class: "row gap" },
-      h("button", { class: "btn", onclick: newFolder }, icon("plus"), h("span", { class: "label" }, "New folder")),
+      h("button", { class: "btn", onclick: newMenu }, icon("plus"), h("span", { class: "label" }, "New")),
       h("button", { class: "btn primary", onclick: () => fileInput.click() }, icon("upload"), h("span", { class: "label" }, "Upload")),
-      fileInput) : null,
+      fileInput, folderInput) : null,
   );
   main.appendChild(toolbar);
   if (shareOwner) main.appendChild(h("div", { class: "alert subtle" }, icon("users"), `Shared with you by ${shareOwner}. You can: ${permsText(perms)}.`));
@@ -62,37 +83,88 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
     `${waiting.length} item${waiting.length > 1 ? "s" : ""} shared with you by ${[...new Set(waiting.map((w) => w.ownerName || w.ownerEmail))].join(", ")} will appear once their browser has encrypted the key for you. That happens automatically the next time they (or someone managing it) open Poskill Drive.`));
 
   // ----- list -----
-  const list = h("ul", { class: "files" });
   if (!items.length) {
     main.appendChild(h("div", { class: "empty empty-big" },
       icon(sharedList ? "users" : "folder", "icon empty-icon"),
       h("p", null, h("strong", null, sharedList ? "Nothing has been shared with you yet" : "This folder is empty")),
-      h("p", null, sharedList ? "When someone shares a file or folder with you, it appears here." : canWrite ? "Upload files, or drag and drop them anywhere on this page." : ""),
+      h("p", null, sharedList ? "When someone shares a file or folder with you, it appears here." : canWrite ? "Upload files or folders, or drag and drop them anywhere on this page." : ""),
       canWrite ? h("div", { class: "row gap" },
-        h("button", { class: "btn", onclick: newFolder }, icon("plus"), "New folder"),
+        h("button", { class: "btn", onclick: newMenu }, icon("plus"), "New"),
         h("button", { class: "btn primary", onclick: () => fileInput.click() }, icon("upload"), "Upload files")) : null));
   }
-  for (const it of items) {
-    const sub = it.type === "folder" ? "Folder" : formatBytes(it.meta.size ?? 0);
-    const extra = sharedList ? ` · from ${(it as SharedItem).ownerName || (it as SharedItem).ownerEmail} · ${permsText((it as SharedItem).perms)}` : ` · ${formatDate(it.updatedAt)}`;
-    const row = h("li", { class: `file${it.broken ? " broken" : ""}` },
-      h("button", { class: "file-main", onclick: () => open(it), disabled: it.broken },
-        icon(iconFor(it), `icon file-icon ${iconFor(it)}`),
-        h("span", { class: "file-text" }, h("span", { class: "file-name" }, it.meta.name), h("span", { class: "file-sub" }, sub + extra))),
-      h("button", { class: "icon-btn", "aria-label": `Actions for ${it.meta.name}`, onclick: () => actions(it) }, icon("more")),
-    );
-    list.appendChild(row);
-  }
-  main.appendChild(list);
+  const selectAll = h("input", { type: "checkbox", "aria-label": "Select all", onchange: () => {
+    for (const it of visible()) selectAll.checked ? selected.add(it.id) : selected.delete(it.id);
+    renderList();
+  } }) as HTMLInputElement;
+  const selBar = h("div", { class: "selbar", hidden: true });
+  const listHead = h("div", { class: "list-head" }, h("label", { class: "check select-all" }, selectAll, h("span", { class: "file-sub" }, "Select all")), h("div", { class: "row gap" }, filter, sortSel));
+  const list = h("ul", { class: "files" });
+  if (items.length) main.append(listHead, selBar, list);
 
-  // ----- drag & drop -----
+  function visible(): Item[] {
+    const q = filter.value.trim().toLowerCase();
+    const v = q ? items.filter((i) => i.meta.name.toLowerCase().includes(q)) : [...items];
+    const folderFirst = (a: Item, b: Item) => (a.type === b.type ? 0 : a.type === "folder" ? -1 : 1);
+    if (sortSel.value === "date") v.sort((a, b) => folderFirst(a, b) || b.updatedAt - a.updatedAt);
+    else if (sortSel.value === "size") v.sort((a, b) => folderFirst(a, b) || (b.meta.size ?? 0) - (a.meta.size ?? 0));
+    return v; // already sorted by name
+  }
+
+  function renderList() {
+    clear(list);
+    const v = visible();
+    for (const it of v) {
+      const sub = it.type === "folder" ? "Folder" : formatBytes(it.meta.size ?? 0);
+      const extra = sharedList ? ` · from ${(it as SharedItem).ownerName || (it as SharedItem).ownerEmail} · ${permsText((it as SharedItem).perms)}` : ` · ${formatDate(it.updatedAt)}`;
+      const cb = h("input", { type: "checkbox", class: "select", "aria-label": `Select ${it.meta.name}`, checked: selected.has(it.id), disabled: it.broken,
+        onchange: () => { cb.checked ? selected.add(it.id) : selected.delete(it.id); renderSel(); row.classList.toggle("selected", cb.checked); } }) as HTMLInputElement;
+      const row = h("li", { class: `file${it.broken ? " broken" : ""}${selected.has(it.id) ? " selected" : ""}` },
+        cb,
+        h("button", { class: "file-main", onclick: () => open(it), disabled: it.broken },
+          icon(iconFor(it), `icon file-icon ${iconFor(it)}`),
+          h("span", { class: "file-text" }, h("span", { class: "file-name" }, it.meta.name), h("span", { class: "file-sub" }, sub + extra))),
+        h("button", { class: "icon-btn", "aria-label": `Actions for ${it.meta.name}`, onclick: () => actions(it) }, icon("more")),
+      );
+      list.appendChild(row);
+    }
+    if (!v.length && items.length) list.appendChild(h("li", { class: "muted pad" }, "Nothing matches the filter."));
+    renderSel();
+  }
+
+  function selection(): Item[] { return items.filter((i) => selected.has(i.id) && !i.broken); }
+
+  function renderSel() {
+    const sel = selection();
+    selectAll.checked = sel.length > 0 && visible().every((i) => selected.has(i.id) || i.broken);
+    selectAll.indeterminate = sel.length > 0 && !selectAll.checked;
+    clear(selBar);
+    selBar.hidden = !sel.length;
+    if (!sel.length) return;
+    const b = (label: string, ic: string, fn: () => void, cls = "") => h("button", { class: `btn small ${cls}`, onclick: fn }, icon(ic), h("span", { class: "label" }, label));
+    selBar.append(
+      h("strong", null, `${sel.length} selected`),
+      h("div", { class: "row gap wrap" },
+        b("Download", "download", () => downloadMany(sel)),
+        canWrite ? b("Compress", "archive", () => compress(sel)) : null,
+        b("Copy to…", "copy", () => copyTo(sel)),
+        canWrite && canMoveHere() ? b("Move to…", "folder", () => moveTo(sel)) : null,
+        canDelete ? b("Delete", "trash", () => removeMany(sel), "danger") : null,
+        h("button", { class: "link-btn", onclick: () => { selected.clear(); renderList(); } }, "Clear")));
+  }
+  renderList();
+
+  // Moving things out of a shared item itself needs rights on the folder above it, which a share doesn't give.
+  function canMoveHere() { return !sharedList; }
+
+  // ----- drag & drop (files and whole folders) -----
   if (canWrite) {
     main.ondragover = (e) => { e.preventDefault(); main.classList.add("dropping"); };
     main.ondragleave = (e) => { if (e.target === main) main.classList.remove("dropping"); };
-    main.ondrop = (e) => {
+    main.ondrop = async (e) => {
       e.preventDefault(); main.classList.remove("dropping");
-      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.size > 0 || f.type);
-      if (files.length) uploadFiles(files);
+      if (!e.dataTransfer) return;
+      const { files, dirs } = await filesFromDrop(e.dataTransfer);
+      if (files.length || dirs.length) uploadFiles(files, dirs);
     };
   } else {
     main.ondragover = main.ondrop = null;
@@ -100,94 +172,180 @@ export async function filesView(main: HTMLElement, ctx: Ctx, folderId: string | 
 
   function open(it: Item) {
     if (it.type === "folder") location.hash = `#/f/${it.id}`;
+    else if (isEditable(it)) edit(it);
     else if (previewKind(it.meta)) preview(ctx, it);
     else download(ctx, it);
+  }
+
+  function newMenu() {
+    const btn = (label: string, ic: string, fn: () => void) => h("button", { class: "sheet-btn", onclick: () => { close(); fn(); } }, icon(ic), label);
+    const close = modal("New", h("div", { class: "sheet" },
+      btn("Folder", "folder", newFolder),
+      btn("Text file", "text", newTextFile),
+      btn("Upload files", "upload", () => fileInput.click()),
+      btn("Upload a folder", "upload", () => folderInput.click())));
   }
 
   async function newFolder() {
     const name = await promptDialog("New folder", "Folder name", "", "Create");
     if (!name) return;
-    try { await ctx.drive.createFolder(parentId, name); reload(); } catch (e: any) { toast(e.message, "error"); }
+    try { await ctx.drive.createFolder(parentId, uniqueName(names(), name)); reload(); } catch (e: any) { toast(e.message, "error"); }
   }
 
-  async function uploadFiles(files: File[]) {
-    const max = ctx.me.maxFileBytes;
-    for (const f of files) {
-      if (max > 0 && f.size > max) { toast(`${f.name} is larger than the ${formatBytes(max)} limit.`, "error"); continue; }
-      const job = uploadPanel().add(f.name);
-      try {
-        await ctx.drive.upload(parentId, f, (d, t) => job.progress(d, t), job.signal);
-        job.done();
-      } catch (e: any) {
-        job.fail(e.name === "AbortError" ? "Cancelled" : e.message);
-      }
+  async function newTextFile() {
+    let name = await promptDialog("New text file", "File name", "Untitled.txt", "Create");
+    if (!name) return;
+    if (!name.includes(".")) name += ".txt";
+    try {
+      name = uniqueName(names(), name);
+      const id = await ctx.drive.upload(parentId, new File([], name, { type: mimeFor(name) }));
+      const created = (await ctx.drive.list(parentId)).find((i) => i.id === id);
+      reload();
+      if (created) edit(created);
+    } catch (e: any) { toast(e.message, "error"); }
+  }
+
+  async function uploadFiles(files: DroppedFile[], dirs: string[]) {
+    const failed = await uploadTree(ctx.drive, parentId, files, dirs, (f) => task(f.path), ctx.me.maxFileBytes);
+    await ctx.refreshMe();
+    if (failed) toast(`${failed} file${failed > 1 ? "s" : ""} could not be uploaded — see the Activity panel.`, "error");
+    reload();
+  }
+
+  function edit(it: Item) {
+    openEditor({
+      drive: ctx.drive, item: it, canWrite: !!(itemPerms(it) & P_WRITE),
+      onSaved: () => { ctx.refreshMe(); },
+      saveCopy: async (text, name) => {
+        await ctx.drive.upload(sharedList ? null : parentId, new File([text], uniqueName(names(), name), { type: it.meta.mime || mimeFor(name) }));
+        ctx.refreshMe();
+      },
+    }).then(() => {}, () => {});
+    // Refresh the list when the editor closes so sizes/dates are current.
+    const obs = new MutationObserver(() => { if (!document.querySelector(".editor")) { obs.disconnect(); reload(); } });
+    obs.observe(document.body, { childList: true });
+  }
+
+  // ----- archive & bulk operations -----
+  async function downloadMany(sel: Item[]) {
+    if (sel.length === 1 && sel[0].type === "file") return download(ctx, sel[0]);
+    const name = sel.length === 1 ? `${sel[0].meta.name}.zip` : `${crumbs[crumbs.length - 1].name || "Files"}.zip`;
+    const job = task(name, "Decrypting and zipping…");
+    try {
+      const blob = await makeZip(ctx.drive, sel, (d, t) => job.progress(d, t), job.signal);
+      saveParts([new Uint8Array(await blob.arrayBuffer())], name);
+      job.done("Downloaded");
+    } catch (e: any) { job.fail(e.name === "AbortError" ? "Cancelled" : e.message); }
+  }
+
+  async function compress(sel: Item[]) {
+    const suggested = sel.length === 1 ? `${sel[0].meta.name.replace(/\.[^.]+$/, "") || sel[0].meta.name}.zip` : "Archive.zip";
+    let name = await promptDialog("Compress to a zip file", "Name of the zip file", uniqueName(names(), suggested), "Compress");
+    if (!name) return;
+    if (!/\.zip$/i.test(name)) name += ".zip";
+    name = uniqueName(names(), name);
+    const job = task(name, "Decrypting and zipping…");
+    try {
+      const blob = await makeZip(ctx.drive, sel, (d, t) => job.progress(d, t), job.signal);
+      job.status("Encrypting and uploading…");
+      await ctx.drive.upload(parentId, new File([blob], name, { type: "application/zip" }), (d, t) => job.progress(d, t), job.signal);
+      job.done(`Created ${name}`);
       await ctx.refreshMe();
-    }
-    if (location.hash === (parentId ? `#/f/${parentId}` : "#/") || (!parentId && location.hash === "")) reload();
+      selected.clear(); reload();
+    } catch (e: any) { job.fail(e.name === "AbortError" ? "Cancelled" : e.message); }
+  }
+
+  async function extract(it: Item) {
+    const job = task(it.meta.name, "Decrypting…");
+    const left = ctx.me.quotaBytes ? Math.max(0, ctx.me.quotaBytes - ctx.me.usedBytes) : Infinity;
+    try {
+      const n = await extractArchive(ctx.drive, it, parentId, names(), {
+        maxBytes: Math.min(shareRoot ? Infinity : left, 20 * 1024 ** 3), maxFileBytes: ctx.me.maxFileBytes,
+        onProgress: (t) => job.status(t), signal: job.signal,
+      });
+      job.done(`Extracted ${n} file${n === 1 ? "" : "s"}`);
+    } catch (e: any) { job.fail(e.name === "AbortError" ? "Cancelled" : e.message); }
+    await ctx.refreshMe();
+    reload();
+  }
+
+  async function copyTo(sel: Item[], dest?: { id: string | null; names: string[] }) {
+    dest ??= await pickFolder(ctx, `Copy ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Copy here", shareRoot, new Set(sel.map((s) => s.id)));
+    if (!dest) return;
+    const job = task(sel.length === 1 ? sel[0].meta.name : `${sel.length} items`, "Copying…");
+    try {
+      const n = await copyItems(ctx.drive, sel, dest.id, dest.names, (t) => job.status(t), job.signal);
+      job.done(`Copied (${n} file${n === 1 ? "" : "s"})`);
+    } catch (e: any) { job.fail(e.name === "AbortError" ? "Cancelled" : e.message); }
+    await ctx.refreshMe();
+    selected.clear(); reload();
+  }
+
+  async function moveTo(sel: Item[]) {
+    const dest = await pickFolder(ctx, `Move ${sel.length === 1 ? `“${sel[0].meta.name}”` : `${sel.length} items`} to…`, "Move here", shareRoot, new Set(sel.map((s) => s.id)), true);
+    if (!dest) return;
+    if (dest.id === parentId) return toast("They're already in that folder.");
+    let failed = 0;
+    for (const it of sel) await ctx.drive.move(it, dest.id).catch((e) => { failed++; toast(`${it.meta.name}: ${e.message}`, "error"); });
+    if (sel.length - failed) toast(`Moved ${sel.length - failed} item${sel.length - failed === 1 ? "" : "s"}`);
+    selected.clear(); reload();
+  }
+
+  async function removeMany(sel: Item[]) {
+    const what = sel.length === 1 ? `“${sel[0].meta.name}”${sel[0].type === "folder" ? " and everything in it" : ""}` : `${sel.length} items (and everything inside any folders)`;
+    if (!(await confirmDialog("Delete permanently?", `Delete ${what}? This cannot be undone. Shares and links to them will stop working.`, "Delete", true))) return;
+    for (const it of sel) await ctx.drive.remove(it).catch((e) => toast(`${it.meta.name}: ${e.message}`, "error"));
+    await ctx.refreshMe();
+    selected.clear(); reload();
   }
 
   function actions(it: Item) {
     const p = itemPerms(it);
-    // Deleting or moving the item itself needs rights on the folder it's in, which a top-level share doesn't give.
     const inFolder = !sharedList;
     const btn = (label: string, ic: string, fn: () => void, cls = "") => h("button", { class: `sheet-btn ${cls}`, onclick: () => { close(); fn(); } }, icon(ic), label);
+    const editable = isEditable(it);
     const close = modal(it.meta.name, h("div", { class: "sheet" },
+      editable ? btn(p & P_WRITE ? "Edit" : "Open as text", "text", () => edit(it)) : null,
       it.type === "file" && previewKind(it.meta) ? btn("Preview", "image", () => preview(ctx, it)) : null,
       it.type === "file" ? btn("Download", "download", () => download(ctx, it)) : btn("Open", "folder", () => open(it)),
+      it.type === "folder" ? btn("Download as zip", "download", () => downloadMany([it])) : null,
       p & P_ADMIN ? btn("Share", "share", () => shareDialog(ctx, it)) : null,
+      canWrite && archiveKind(it.meta.name) && it.type === "file" ? btn("Extract here", "archive", () => extract(it)) : null,
+      canWrite ? btn("Compress to zip", "archive", () => compress([it])) : null,
+      canWrite ? btn("Make a copy", "copy", () => copyTo([it], { id: parentId, names: names() })) : null,
+      btn(sharedList ? "Save a copy to…" : "Copy to…", "copy", () => copyTo([it])),
       p & P_WRITE ? btn("Rename", "text", async () => {
         const name = await promptDialog("Rename", "New name", it.meta.name);
         if (name && name !== it.meta.name) { await ctx.drive.rename(it, name).catch((e) => toast(e.message, "error")); reload(); }
       }) : null,
-      inFolder && p & P_WRITE ? btn("Move", "folder", () => moveDialog(ctx, it, reload, shareRoot)) : null,
-      inFolder && p & P_DELETE ? btn("Delete", "close", async () => {
-        const what = it.type === "folder" ? "this folder and everything in it" : "this file";
-        if (await confirmDialog("Delete permanently?", `Delete ${what}? This cannot be undone. Shares and links to it will stop working.`, "Delete", true)) {
-          await ctx.drive.remove(it).catch((e) => toast(e.message, "error"));
-          await ctx.refreshMe(); reload();
-        }
-      }, "danger") : null,
+      inFolder && p & P_WRITE ? btn("Move to…", "folder", () => moveTo([it])) : null,
+      btn("Details", "info", () => details(it)),
+      inFolder && p & P_DELETE ? btn("Delete", "trash", () => removeMany([it]), "danger") : null,
       sharedList ? btn("Remove from my list", "close", async () => {
         await api.del(`/api/shares/${(it as SharedItem).shareId}`); reload();
       }, "danger") : null,
     ));
   }
-}
 
-// ---------- upload progress panel ----------
-let panel: { el: HTMLElement; add: (name: string) => any } | null = null;
-function uploadPanel() {
-  if (panel && document.body.contains(panel.el)) return panel;
-  const listEl = h("div", { class: "uploads-list" });
-  const el = h("div", { class: "uploads" }, h("div", { class: "uploads-head" }, h("strong", null, "Uploads"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => el.remove() }, icon("close"))), listEl);
-  document.body.appendChild(el);
-  panel = {
-    el,
-    add(name: string) {
-      const ctl = new AbortController();
-      const bar = h("div", { class: "bar-fill" });
-      const status = h("span", { class: "file-sub" }, "Encrypting…");
-      const cancel = h("button", { class: "link-btn", onclick: () => ctl.abort() }, "Cancel");
-      listEl.prepend(h("div", { class: "upload" }, h("div", { class: "row between" }, h("span", { class: "file-name" }, name), cancel), h("div", { class: "bar" }, bar), status));
-      return {
-        signal: ctl.signal,
-        progress: (d: number, t: number) => { const p = t ? Math.round((d / t) * 100) : 100; bar.classList.add("w"); bar.setAttribute("value", String(p)); setWidth(bar, p); status.textContent = `${p}% · ${formatBytes(d)} of ${formatBytes(t)}`; },
-        done: () => { setWidth(bar, 100); status.textContent = "Encrypted and uploaded"; cancel.remove(); },
-        fail: (m: string) => { bar.classList.add("error"); status.textContent = m; cancel.remove(); },
-      };
-    },
-  };
-  return panel;
-}
-// CSP forbids inline styles, so progress widths use a CSS class per 5% step.
-function setWidth(el: HTMLElement, pct: number) {
-  el.className = el.className.replace(/\bp\d+\b/g, "").trim() + ` p${Math.round(pct / 5) * 5}`;
+  function details(it: Item) {
+    const row = (k: string, v: string) => h("tr", null, h("th", null, k), h("td", null, v));
+    modal(it.meta.name, h("table", { class: "details" },
+      row("Type", it.type === "folder" ? "Folder" : it.meta.mime || "File"),
+      it.type === "file" ? row("Size", `${formatBytes(it.meta.size ?? 0)} (${formatBytes(it.size)} encrypted)`) : null,
+      it.meta.mtime ? row("Last modified", formatDate(it.meta.mtime)) : null,
+      row("Added", formatDate(it.createdAt)),
+      row("Changed on server", formatDate(it.updatedAt)),
+      sharedList ? row("Shared by", (it as SharedItem).ownerName || (it as SharedItem).ownerEmail) : null,
+      row("Your permissions", permsText(itemPerms(it))),
+      row("Encryption", "AES-256-GCM, encrypted on your device")));
+  }
 }
 
 // ---------- download & preview ----------
 export async function download(ctx: Ctx, it: Item) {
   toast(`Decrypting ${it.meta.name}…`);
   try {
+    await ctx.drive.refresh(it);
     const parts = await fetchFile(it, (i) => `/api/files/${it.id}/chunks/${i}`);
     saveParts(parts, it.meta.name);
   } catch (e: any) {
@@ -220,31 +378,35 @@ export async function showPreview(it: { meta: Item["meta"] }, getParts: () => Pr
 }
 
 function preview(ctx: Ctx, it: Item) {
-  showPreview(it, () => fetchFile(it, (i) => `/api/files/${it.id}/chunks/${i}`), () => download(ctx, it));
+  showPreview(it, async () => { await ctx.drive.refresh(it); return fetchFile(it, (i) => `/api/files/${it.id}/chunks/${i}`); }, () => download(ctx, it));
 }
 
-// ---------- move ----------
-function moveDialog(ctx: Ctx, it: Item, done: () => void, root: { id: string; name: string } | null) {
-  const body = h("div", null);
-  let close: () => void = () => {};
-  const show = async (folderId: string | null, trail: { id: string | null; name: string }[]): Promise<void> => {
-    clear(body);
-    const folders = (await ctx.drive.list(folderId)).filter((f) => f.type === "folder" && f.id !== it.id && !f.broken);
-    body.append(
-      h("div", { class: "crumbs small" }, trail.map((t, i) => [i ? " / " : "", h("button", { class: "link-btn", onclick: () => show(t.id, trail.slice(0, i + 1)) }, t.name)])),
-      h("ul", { class: "files compact" }, folders.length ? folders.map((f) => h("li", { class: "file" },
-        h("button", { class: "file-main", onclick: () => show(f.id, [...trail, { id: f.id, name: f.meta.name }]) }, icon("folder", "icon file-icon folder"), h("span", { class: "file-name" }, f.meta.name)))) : h("li", { class: "muted pad" }, "No folders here")),
-      h("div", { class: "actions" },
-        h("button", { class: "btn", onclick: () => close() }, "Cancel"),
-        h("button", { class: "btn primary", disabled: folderId === it.parentId, onclick: async () => {
-          try { await ctx.drive.move(it, folderId); close(); done(); toast("Moved"); } catch (e: any) { toast(e.message, "error"); }
-        } }, "Move here")),
-    );
-  };
-  close = modal(`Move “${it.meta.name}”`, body);
-  // People working in someone else's shared folder can only move things around inside that share.
-  if (root) show(root.id, [root]);
-  else show(null, [{ id: null, name: "My Drive" }]);
+// ---------- choosing a folder (copy / move) ----------
+/** Lets the user browse to a folder they can write to. `shareRoot`: when working inside someone else's share,
+ *  that share is offered too. `onlyShare`: moving can only happen inside the same owner's drive. */
+function pickFolder(ctx: Ctx, title: string, actionLabel: string, shareRoot: { id: string; name: string } | null, exclude: Set<string>, onlyShare = false): Promise<{ id: string | null; names: string[] } | undefined> {
+  return new Promise((resolve) => {
+    const body = h("div", null);
+    let result: { id: string | null; names: string[] } | undefined;
+    const close = modal(title, body, { onClose: () => resolve(result) });
+    const roots: { id: string | null; name: string }[] = onlyShare && shareRoot ? [shareRoot] : [{ id: null, name: "My Drive" }, ...(shareRoot ? [shareRoot] : [])];
+    const show = async (folderId: string | null, trail: { id: string | null; name: string }[]): Promise<void> => {
+      clear(body).append(h("div", { class: "empty" }, "Decrypting…"));
+      let all: Item[];
+      try { all = await ctx.drive.list(folderId); } catch (e: any) { clear(body).append(h("div", { class: "alert error" }, e.message)); return; }
+      const folders = all.filter((f) => f.type === "folder" && !exclude.has(f.id) && !f.broken);
+      clear(body).append(h("div", null,
+        roots.length > 1 ? h("div", { class: "row gap" }, roots.map((r) => h("button", { class: `btn small${trail[0].id === r.id ? " primary" : ""}`, onclick: () => show(r.id, [r]) }, r.name))) : null,
+        h("div", { class: "crumbs small" }, trail.map((t, i) => [i ? " / " : "", h("button", { class: "link-btn", onclick: () => show(t.id, trail.slice(0, i + 1)) }, t.name)])),
+        h("ul", { class: "files compact" }, folders.length ? folders.map((f) => h("li", { class: "file" },
+          h("button", { class: "file-main", onclick: () => show(f.id, [...trail, { id: f.id, name: f.meta.name }]) }, icon("folder", "icon file-icon folder"), h("span", { class: "file-name" }, f.meta.name)))) : h("li", { class: "muted pad" }, "No folders here")),
+        h("div", { class: "actions" },
+          h("button", { class: "btn", onclick: () => close() }, "Cancel"),
+          h("button", { class: "btn primary", onclick: () => { result = { id: folderId, names: all.map((x) => x.meta.name) }; close(); } }, actionLabel)),
+      ));
+    };
+    show(roots[0].id, [roots[0]]);
+  });
 }
 
 // ---------- sharing ----------
