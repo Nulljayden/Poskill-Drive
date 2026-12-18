@@ -227,8 +227,17 @@ export function authRoutes(app: FastifyInstance) {
           audit(user.id, "login.denied_disabled", "", req.ip);
           return loginError(reply, "Your account has been disabled.");
         }
-        // Membership of the SSO admin group grants admin. (Removing admin is done in the Admin page.)
+        // Once an SSO admin group is set it is authoritative: joining it grants admin, leaving it removes
+        // admin, so taking someone out of the group in Authentik is enough. The last admin is never demoted.
         db.prepare(`UPDATE users SET email = ?, name = ?${inAdminGroup ? ", is_admin = 1" : ""} WHERE id = ?`).run(email, name, user.id);
+        if (inst.oidcAdminGroup && !inAdminGroup) {
+          const wasAdmin = (db.prepare("SELECT is_admin FROM users WHERE id = ?").get(user.id) as { is_admin: number }).is_admin === 1;
+          const others = (db.prepare("SELECT COUNT(*) n FROM users WHERE is_admin = 1 AND disabled = 0 AND id != ?").get(user.id) as { n: number }).n;
+          if (wasAdmin && others > 0) {
+            db.prepare("UPDATE users SET is_admin = 0 WHERE id = ?").run(user.id);
+            audit(user.id, "user.admin_removed_by_sso_group", inst.oidcAdminGroup, req.ip);
+          }
+        }
       }
     }
     db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").run(now(), user.id);
